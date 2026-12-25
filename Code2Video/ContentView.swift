@@ -65,7 +65,7 @@ struct ContentView: View {
                 .padding(16)
             }
             .background(Color.black.ignoresSafeArea())
-            .navigationTitle("Code2Video")
+            .navigationTitle("Code2Video 0.0.5 beta")
             .alert("Render gagal", isPresented: Binding(
                 get: { errorMessage != nil },
                 set: { if !$0 { errorMessage = nil } }
