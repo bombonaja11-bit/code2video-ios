@@ -215,6 +215,11 @@ return c.toDataURL('image/png');\
 pub mod bundle;
 pub mod zip;
 
+// Jembatan JNI Android (com.xel.code2video.RustBridge); hanya ada
+// dengan feature "android", build iOS tidak berubah.
+#[cfg(feature = "android")]
+pub mod android;
+
 // ---------------------------------------------------------------------
 // Proyek ZIP Remotion: parse ZIP + bundle jadi JS
 // ---------------------------------------------------------------------

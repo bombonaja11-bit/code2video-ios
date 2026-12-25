@@ -8,11 +8,22 @@ license = "MIT"
 [lib]
 name = "code2video_core"
 # staticlib untuk di-link ke app iOS (aarch64-apple-ios),
+# cdylib untuk libcode2video_core.so Android (feature "android"),
 # rlib supaya `cargo test` di host tetap jalan.
-crate-type = ["staticlib", "rlib"]
+crate-type = ["staticlib", "cdylib", "rlib"]
 
-# Sengaja TANPA dependency eksternal: build di Codemagic tidak perlu
-# network/vendoring, dan permukaan FFI tetap kecil serta stabil.
+# Build default (iOS/Codemagic) sengaja TANPA dependency eksternal:
+# tidak perlu network/vendoring, dan permukaan FFI tetap kecil serta
+# stabil. Satu-satunya dependency adalah `jni`, opsional di balik
+# feature "android" dan tidak ikut ter-compile tanpa feature itu.
+# default-features = false mematikan feature `invocation` (launch JVM
+# dari Rust, menarik java-locator/libloading) yang tidak dibutuhkan:
+# di Android JVM sudah jalan dan memanggil kita lewat JNI.
+[features]
+android = ["dep:jni"]
+
+[dependencies]
+jni = { version = "0.21", optional = true, default-features = false }
 
 [profile.release]
 opt-level = 3
