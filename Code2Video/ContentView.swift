@@ -2,6 +2,7 @@ import SwiftUI
 import WebKit
 import AVKit
 import Photos
+import UniformTypeIdentifiers
 
 struct ResolutionPreset: Identifiable, Hashable {
     let id: String
@@ -19,6 +20,12 @@ struct ContentView: View {
     @State private var previewToken: Int = 0
 
     @StateObject private var engine = RenderEngine()
+    @StateObject private var projectEngine = ProjectEngine()
+    @State private var mode: String = "kode"
+    @State private var showZipPicker = false
+    @State private var projectName: String?
+    @State private var scrubFrame: Double = 0
+    @State private var projectResultURL: URL?
     @State private var resultURL: URL?
     @State private var errorMessage: String?
     @State private var showShare = false
@@ -35,15 +42,24 @@ struct ContentView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    examplePicker
-                    previewSection
-                    editorSection
-                    settingsSection
-                    renderSection
-                    if let resultURL = resultURL {
-                        resultSection(url: resultURL)
+                    Picker("Mode", selection: $mode) {
+                        Text("Kode").tag("kode")
+                        Text("Proyek ZIP").tag("zip")
                     }
-                    helpSection
+                    .pickerStyle(.segmented)
+                    if mode == "zip" {
+                        projectSection
+                    } else {
+                        examplePicker
+                        previewSection
+                        editorSection
+                        settingsSection
+                        renderSection
+                        if let resultURL = resultURL {
+                            resultSection(url: resultURL)
+                        }
+                        helpSection
+                    }
                 }
                 .padding(16)
             }
@@ -65,9 +81,13 @@ struct ContentView: View {
             } message: {
                 Text(saveMessage ?? "")
             }
+            .fileImporter(isPresented: $showZipPicker,
+                          allowedContentTypes: [.zip]) { result in
+                handleZipPick(result)
+            }
             .sheet(isPresented: $showShare) {
-                if let resultURL = resultURL {
-                    ShareSheet(items: [resultURL])
+                if let url = mode == "zip" ? projectResultURL : resultURL {
+                    ShareSheet(items: [url])
                 }
             }
         }
@@ -188,6 +208,114 @@ struct ContentView: View {
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
+    // MARK: - Proyek ZIP
+
+    private var projectSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Proyek Remotion (ZIP)").font(.headline)
+            Text("Pilih file .zip proyek Remotion canvas 2D (ada src/index.ts, Root, Episode, public/audio.mp3). Proyek three.js/WebGL belum didukung.")
+                .font(.footnote).foregroundStyle(.secondary)
+            Button {
+                showZipPicker = true
+            } label: {
+                Label(projectName == nil ? "Pilih file ZIP" : "Ganti file ZIP",
+                      systemImage: "doc.zipper")
+                    .frame(maxWidth: .infinity).padding(.vertical, 8)
+            }
+            .buttonStyle(.borderedProminent).tint(.cyan).foregroundStyle(.black)
+
+            if let cfg = projectEngine.config {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(projectName ?? "Proyek").font(.subheadline.bold())
+                    Text("Komposisi \(cfg.id) · \(cfg.width)×\(cfg.height) · \(cfg.fps) fps")
+                    Text("\(cfg.durationInFrames) frame · \(String(format: "%.1f", cfg.durationSeconds)) detik")
+                    if let audio = projectEngine.project?.audioName {
+                        Text("Audio: \(audio) (di-mux ke MP4)")
+                    } else {
+                        Text("Tanpa audio di public/")
+                    }
+                    if cfg.durationInFrames > 900 {
+                        Text("Render panjang: \(cfg.durationInFrames) frame PNG satu per satu di HP bisa makan waktu lama (perkiraan kasar \(max(1, cfg.durationInFrames / 60))–\(max(2, cfg.durationInFrames / 20)) menit). Layar jangan dikunci; bisa dibatalkan kapan saja.")
+                            .foregroundStyle(.orange)
+                    }
+                }
+                .font(.subheadline).foregroundStyle(.secondary)
+
+                if let wv = projectEngine.previewWebView() {
+                    ProjectPreviewWebView(webView: wv)
+                        .aspectRatio(CGFloat(cfg.width) / CGFloat(cfg.height), contentMode: .fit)
+                        .frame(maxHeight: 420)
+                        .clipShape(RoundedRectangle(cornerRadius: 18))
+                        .overlay(RoundedRectangle(cornerRadius: 18)
+                            .stroke(Color.white.opacity(0.14), lineWidth: 1))
+                    HStack {
+                        Text("Frame \(Int(scrubFrame))").font(.footnote.monospacedDigit())
+                        Slider(value: $scrubFrame,
+                               in: 0...Double(max(cfg.durationInFrames - 1, 1)), step: 1)
+                            .onChange(of: scrubFrame) { _, v in
+                                Task { try? await projectEngine.preview(frame: Int(v)) }
+                            }
+                    }
+                }
+
+                if projectEngine.isRendering {
+                    ProgressView(value: projectEngine.progress).tint(.cyan)
+                    HStack {
+                        Text(projectEngine.statusText).font(.subheadline).foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(Int(projectEngine.progress * 100))%").font(.subheadline.monospacedDigit())
+                    }
+                    Button(role: .destructive) { projectEngine.cancel() } label: {
+                        Label("Batalkan render", systemImage: "xmark.circle.fill")
+                            .frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }.buttonStyle(.bordered)
+                } else {
+                    Button { startProjectRender() } label: {
+                        Label("Render proyek jadi video", systemImage: "film.fill")
+                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
+                    }
+                    .buttonStyle(.borderedProminent).tint(.cyan).foregroundStyle(.black)
+                }
+                if let warning = projectEngine.audioWarning {
+                    Text(warning).font(.footnote).foregroundStyle(.orange)
+                }
+                if let url = projectResultURL {
+                    resultSection(url: url)
+                }
+            }
+        }
+    }
+
+    private func handleZipPick(_ result: Result<URL, Error>) {
+        switch result {
+        case .failure(let error):
+            errorMessage = error.localizedDescription
+        case .success(let url):
+            projectResultURL = nil
+            Task {
+                do {
+                    let project = try ProjectImporter.importZip(url: url)
+                    projectName = project.name
+                    scrubFrame = 0
+                    _ = try await projectEngine.load(project: project)
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func startProjectRender() {
+        projectResultURL = nil
+        Task {
+            do {
+                projectResultURL = try await projectEngine.render()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
     private var renderSection: some View {
         VStack(spacing: 12) {
             if engine.isRendering {
@@ -225,11 +353,18 @@ struct ContentView: View {
         }
     }
 
+    private var resultAspect: CGFloat {
+        if mode == "zip", let cfg = projectEngine.config {
+            return CGFloat(cfg.width) / CGFloat(cfg.height)
+        }
+        return CGFloat(resolution.width) / CGFloat(resolution.height)
+    }
+
     private func resultSection(url: URL) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Hasil").font(.headline)
             VideoPlayer(player: AVPlayer(url: url))
-                .aspectRatio(CGFloat(resolution.width) / CGFloat(resolution.height), contentMode: .fit)
+                .aspectRatio(resultAspect, contentMode: .fit)
                 .frame(maxHeight: 420)
                 .clipShape(RoundedRectangle(cornerRadius: 18))
             HStack(spacing: 12) {
@@ -385,4 +520,12 @@ struct ShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+
+/// Menampilkan WKWebView milik ProjectEngine apa adanya untuk scrub preview.
+struct ProjectPreviewWebView: UIViewRepresentable {
+    let webView: WKWebView
+    func makeUIView(context: Context) -> WKWebView { webView }
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
 }

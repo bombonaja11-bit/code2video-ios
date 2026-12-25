@@ -212,6 +212,73 @@ return c.toDataURL('image/png');\
     })
 }
 
+pub mod bundle;
+pub mod zip;
+
+// ---------------------------------------------------------------------
+// Proyek ZIP Remotion: parse ZIP + bundle jadi JS
+// ---------------------------------------------------------------------
+
+thread_local! {
+    static ZIP_JSON: RefCell<Option<CString>> = const { RefCell::new(None) };
+    static BUNDLE_JS: RefCell<Option<CString>> = const { RefCell::new(None) };
+    static PROJECT_JS: RefCell<Option<CString>> = const { RefCell::new(None) };
+}
+
+fn store(slot: &'static std::thread::LocalKey<RefCell<Option<CString>>>, s: String) -> *const c_char {
+    slot.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        *cell = CString::new(s).ok();
+        match cell.as_ref() {
+            Some(v) => v.as_ptr(),
+            None => c"ERR:string tidak valid".as_ptr(),
+        }
+    })
+}
+
+/// Daftar entry ZIP sebagai JSON (lihat zip.rs) atau "ERR:<pesan>".
+/// Pointer valid sampai panggilan berikutnya di thread yang sama.
+#[no_mangle]
+pub extern "C" fn c2v_zip_entries(data: *const u8, len: usize) -> *const c_char {
+    if data.is_null() {
+        return store(&ZIP_JSON, "ERR:data kosong".into());
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    store(&ZIP_JSON, zip::zip_entries_json(bytes))
+}
+
+/// Bundle manifest proyek {"path":"teks"} jadi JS siap WKWebView,
+/// atau "ERR:<pesan>" (mis. proyek three.js).
+#[no_mangle]
+pub extern "C" fn c2v_bundle_project(manifest: *const c_char) -> *const c_char {
+    if manifest.is_null() {
+        return store(&BUNDLE_JS, "ERR:manifest kosong".into());
+    }
+    let text = unsafe { std::ffi::CStr::from_ptr(manifest) }.to_string_lossy();
+    store(&BUNDLE_JS, bundle::bundle_project(&text))
+}
+
+/// JS untuk membaca config komposisi: JSON atau "ERR:...".
+#[no_mangle]
+pub extern "C" fn c2v_project_config_js() -> *const c_char {
+    store(&PROJECT_JS, "window.__getConfig()".into())
+}
+
+/// JS capture satu frame proyek: dataURL PNG atau "ERR:...".
+#[no_mangle]
+pub extern "C" fn c2v_project_capture_js(frame: c_uint) -> *const c_char {
+    store(&PROJECT_JS, format!("window.__capture({frame})"))
+}
+
+/// JS preview satu frame proyek (tanpa capture).
+#[no_mangle]
+pub extern "C" fn c2v_project_preview_js(frame: c_uint) -> *const c_char {
+    store(
+        &PROJECT_JS,
+        format!("(function(){{try{{window.__setFrame({frame});return 'OK';}}catch(e){{return 'ERR:js:'+(e&&e.message||e);}}}})()"),
+    )
+}
+
 // ---------------------------------------------------------------------
 // Tes
 // ---------------------------------------------------------------------
