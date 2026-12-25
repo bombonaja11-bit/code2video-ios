@@ -1,0 +1,282 @@
+import Foundation
+import WebKit
+import AVFoundation
+import UIKit
+import CoreVideo
+
+enum RenderError: LocalizedError {
+    case noCanvas
+    case noRenderFrame
+    case jsError(String)
+    case badFrame
+    case writerFailed(String)
+    case cancelled
+
+    var errorDescription: String? {
+        switch self {
+        case .noCanvas:
+            return "Kode tidak punya <canvas id=\"c\">. Tambahkan canvas itu di HTML kamu."
+        case .noRenderFrame:
+            return "Fungsi renderFrame(t, frame, fps) tidak ditemukan. Kode harus mendefinisikan fungsi itu."
+        case .jsError(let message):
+            return "Error JavaScript: \(message)"
+        case .badFrame:
+            return "Frame gagal dibaca dari canvas."
+        case .writerFailed(let message):
+            return "Gagal menulis video: \(message)"
+        case .cancelled:
+            return "Render dibatalkan."
+        }
+    }
+}
+
+@MainActor
+final class RenderEngine: ObservableObject {
+    @Published var isRendering = false
+    @Published var progress: Double = 0
+    @Published var statusText: String = ""
+
+    private var cancelRequested = false
+    private var webView: WKWebView?
+    private var loadContinuation: CheckedContinuation<Void, Error>?
+    private var navDelegate: LoadDelegate?
+
+    func cancel() {
+        cancelRequested = true
+    }
+
+    /// Render HTML deterministik jadi MP4 H.264. Mengembalikan URL file hasil.
+    func render(html: String, width: Int, height: Int, fps: Int, duration: Double) async throws -> URL {
+        isRendering = true
+        cancelRequested = false
+        progress = 0
+        statusText = "Menyiapkan canvas…"
+        defer {
+            isRendering = false
+            webView = nil
+            navDelegate = nil
+        }
+
+        // Rencana render dihitung core Rust (validasi + jumlah frame).
+        let valid = c2v_validate(UInt32(width), UInt32(height), UInt32(fps), duration)
+        guard valid == C2V_OK else {
+            throw RenderError.writerFailed("parameter render tidak valid (kode \(valid))")
+        }
+        let totalFrames = Int(c2v_frame_count(duration, UInt32(fps)))
+
+        // WebView offscreen; ukuran CSS kecil saja, canvas internal tetap resolusi penuh.
+        let scale = 360.0 / Double(width)
+        let frame = CGRect(x: 0, y: 0,
+                           width: 360,
+                           height: max(120, Double(height) * scale))
+        let config = WKWebViewConfiguration()
+        let wv = WKWebView(frame: frame, configuration: config)
+        wv.isOpaque = true
+        wv.backgroundColor = .black
+        webView = wv
+
+        let delegate = LoadDelegate { [weak self] result in
+            guard let self = self, let cont = self.loadContinuation else { return }
+            self.loadContinuation = nil
+            switch result {
+            case .success: cont.resume()
+            case .failure(let error): cont.resume(throwing: error)
+            }
+        }
+        navDelegate = delegate
+        wv.navigationDelegate = delegate
+
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            loadContinuation = cont
+            wv.loadHTMLString(html, baseURL: nil)
+        }
+
+        // File output sementara
+        let outURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("code2video-\(Int(Date().timeIntervalSince1970)).mp4")
+        try? FileManager.default.removeItem(at: outURL)
+
+        let writer: AVAssetWriter
+        do {
+            writer = try AVAssetWriter(outputURL: outURL, fileType: .mp4)
+        } catch {
+            throw RenderError.writerFailed(error.localizedDescription)
+        }
+
+        // Bitrate dari core Rust: ~12 Mbps di 1080x1920@30, diskalakan
+        // menurut piksel + fps, clamp 2..20 Mbps.
+        let bitrate = Int(c2v_bitrate(UInt32(width), UInt32(height), UInt32(fps)))
+        let videoSettings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: bitrate,
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel
+            ]
+        ]
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+        input.expectsMediaDataInRealTime = false
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height
+            ]
+        )
+        guard writer.canAdd(input) else {
+            throw RenderError.writerFailed("input video tidak bisa ditambahkan")
+        }
+        writer.add(input)
+        guard writer.startWriting() else {
+            throw RenderError.writerFailed(writer.error?.localizedDescription ?? "startWriting gagal")
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        statusText = "Render frame 0/\(totalFrames)…"
+
+        for i in 0..<totalFrames {
+            if cancelRequested {
+                writer.cancelWriting()
+                try? FileManager.default.removeItem(at: outURL)
+                throw RenderError.cancelled
+            }
+            // Script capture dibangun core Rust; pointer-nya hanya valid
+            // sampai panggilan berikutnya, jadi langsung disalin ke String.
+            let t = c2v_frame_time(UInt32(i), UInt32(fps))
+            let js = String(cString: c2v_capture_js(
+                UInt32(width), UInt32(height), t, UInt32(i), UInt32(fps)
+            ))
+            let result: Any?
+            do {
+                result = try await wv.evaluateJavaScript(js)
+            } catch {
+                writer.cancelWriting()
+                throw RenderError.jsError(error.localizedDescription)
+            }
+            guard let dataURL = result as? String else {
+                writer.cancelWriting()
+                throw RenderError.badFrame
+            }
+            if dataURL == "ERR:no-canvas" {
+                writer.cancelWriting()
+                throw RenderError.noCanvas
+            }
+            if dataURL == "ERR:no-renderFrame" {
+                writer.cancelWriting()
+                throw RenderError.noRenderFrame
+            }
+            if dataURL.hasPrefix("ERR:js:") {
+                writer.cancelWriting()
+                throw RenderError.jsError(String(dataURL.dropFirst(7)))
+            }
+            guard let comma = dataURL.firstIndex(of: ","),
+                  let pngData = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])),
+                  let image = UIImage(data: pngData),
+                  let cgImage = image.cgImage,
+                  let buffer = Self.pixelBuffer(from: cgImage, width: width, height: height, pool: adaptor.pixelBufferPool)
+            else {
+                writer.cancelWriting()
+                throw RenderError.badFrame
+            }
+
+            while !input.isReadyForMoreMediaData {
+                if cancelRequested {
+                    writer.cancelWriting()
+                    try? FileManager.default.removeItem(at: outURL)
+                    throw RenderError.cancelled
+                }
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+            let time = CMTime(value: CMTimeValue(i), timescale: CMTimeScale(fps))
+            if !adaptor.append(buffer, withPresentationTime: time) {
+                writer.cancelWriting()
+                throw RenderError.writerFailed(writer.error?.localizedDescription ?? "append frame gagal")
+            }
+
+            progress = Double(i + 1) / Double(totalFrames)
+            if i % 5 == 0 || i == totalFrames - 1 {
+                statusText = "Render frame \(i + 1)/\(totalFrames)…"
+            }
+        }
+
+        statusText = "Menyelesaikan file…"
+        input.markAsFinished()
+        await writer.finishWriting()
+        if writer.status != .completed {
+            throw RenderError.writerFailed(writer.error?.localizedDescription ?? "finishWriting gagal")
+        }
+        progress = 1
+        statusText = "Selesai"
+        return outURL
+    }
+
+    private static func pixelBuffer(from cgImage: CGImage, width: Int, height: Int, pool: CVPixelBufferPool?) -> CVPixelBuffer? {
+        var buffer: CVPixelBuffer?
+        if let pool = pool {
+            let status = CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
+            if status != kCVReturnSuccess { buffer = nil }
+        }
+        if buffer == nil {
+            let attrs: [String: Any] = [
+                kCVPixelBufferCGImageCompatibilityKey as String: true,
+                kCVPixelBufferCGBitmapContextCompatibilityKey as String: true
+            ]
+            let status = CVPixelBufferCreate(
+                kCFAllocatorDefault, width, height,
+                kCVPixelFormatType_32BGRA, attrs as CFDictionary, &buffer
+            )
+            if status != kCVReturnSuccess { return nil }
+        }
+        guard let pixelBuffer = buffer else { return nil }
+
+        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
+        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: base,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return nil }
+
+        // Balik vertikal: CGContext origin di bawah, canvas di atas.
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: 1, y: -1)
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return pixelBuffer
+    }
+}
+
+private final class LoadDelegate: NSObject, WKNavigationDelegate {
+    private let completion: (Result<Void, Error>) -> Void
+    private var finished = false
+
+    init(completion: @escaping (Result<Void, Error>) -> Void) {
+        self.completion = completion
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if finished { return }
+        finished = true
+        completion(.success(()))
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if finished { return }
+        finished = true
+        completion(.failure(error))
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if finished { return }
+        finished = true
+        completion(.failure(error))
+    }
+}
