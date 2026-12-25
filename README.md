@@ -1,8 +1,19 @@
+<div align="center">
+
+<img src="docs/icon.png" width="128" alt="Code2Video app icon" style="border-radius: 28px;">
+
 # Code2Video
+
+**Render Remotion projects and code to MP4, entirely on your iPhone.**
+
+[![Version 0.1.3 beta](https://img.shields.io/badge/version-0.1.3_beta-d9a441)](https://github.com/xexel-dev/code2video-ios/releases)
+[![iOS 17+](https://img.shields.io/badge/iOS-17%2B-000000?logo=apple&logoColor=white)](#install)
+[![MIT License](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
+[![WhatsApp Channel](https://img.shields.io/badge/WhatsApp_Channel-25D366?logo=whatsapp&logoColor=white)](https://whatsapp.com/channel/0029VbA4zrMDzgT30VB1mp1J)
 
 [English](README.md) · [Bahasa Indonesia](README.id.md)
 
-**Version 0.1.3 beta** · iOS 17+ · MIT License
+</div>
 
 Render [Remotion](https://www.remotion.dev/) projects (as a ZIP file) and
 plain HTML/JavaScript code to MP4 video, entirely on your iPhone — no

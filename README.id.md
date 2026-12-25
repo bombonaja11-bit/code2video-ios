@@ -1,8 +1,19 @@
+<div align="center">
+
+<img src="docs/icon.png" width="128" alt="Ikon aplikasi Code2Video" style="border-radius: 28px;">
+
 # Code2Video
+
+**Render proyek Remotion dan kode jadi MP4, langsung di iPhone kamu.**
+
+[![Versi 0.1.3 beta](https://img.shields.io/badge/version-0.1.3_beta-d9a441)](https://github.com/xexel-dev/code2video-ios/releases)
+[![iOS 17+](https://img.shields.io/badge/iOS-17%2B-000000?logo=apple&logoColor=white)](#install)
+[![Lisensi MIT](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
+[![Saluran WhatsApp](https://img.shields.io/badge/WhatsApp_Channel-25D366?logo=whatsapp&logoColor=white)](https://whatsapp.com/channel/0029VbA4zrMDzgT30VB1mp1J)
 
 [English](README.md) · [Bahasa Indonesia](README.id.md)
 
-**Versi 0.1.3 beta** · iOS 17+ · Lisensi MIT
+</div>
 
 Render proyek [Remotion](https://www.remotion.dev/) (file ZIP) dan kode
 HTML/JavaScript jadi video MP4, langsung di iPhone — tanpa server, tanpa
