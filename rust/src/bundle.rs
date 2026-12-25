@@ -250,7 +250,11 @@ function __disposeThree(obj){
   if(obj.children)obj.children.slice().forEach(__disposeThree);
   if(obj.geometry&&obj.geometry.dispose)obj.geometry.dispose();
   var mats=Array.isArray(obj.material)?obj.material:(obj.material?[obj.material]:[]);
-  mats.forEach(function(m){if(m.dispose)m.dispose();});
+  mats.forEach(function(m){
+    for(var k in m){var v=m[k];if(v&&v.isTexture&&v.dispose)v.dispose();}
+    if(m.dispose)m.dispose();
+  });
+  if(obj.renderTarget&&obj.renderTarget.dispose)obj.renderTarget.dispose();
 }
 function __applyThreeProp(obj,key,val){
   if(val===undefined)return;
@@ -259,6 +263,8 @@ function __applyThreeProp(obj,key,val){
     else if(typeof val==='number'&&key==='scale')obj.scale.setScalar(val);
     return;
   }
+  if(key==='shadow-mapSize'&&Array.isArray(val))
+    val=[Math.min(val[0]||1024,1024),Math.min(val[1]||1024,1024)];
   if(key.indexOf('-')>0){
     var parts=key.split('-'),target=obj;
     for(var i=0;i<parts.length-1;i++){target=target[parts[i]];if(!target)return;}
@@ -649,6 +655,26 @@ window.__getConfig=function(){
     return JSON.stringify(window.__config);
   }catch(e){return 'ERR:js:'+(e&&e.message||e);}
 };
+// Preview DOM harus diskala dari piksel komposisi (mis. 1080x1920) ke
+// viewport WebView (~360pt): tanpa ini fontSize/posisi overlay tampil
+// ~3x terlalu besar dan kepotong di HP. Composite capture membaca
+// style mentah, jadi tidak terpengaruh transform ini.
+function __fitRoot(){
+  var cfg=window.__config;if(!cfg)return;
+  var root=document.getElementById('root');if(!root||!root.style)return;
+  var vw=window.innerWidth,vh=window.innerHeight;
+  if(!vw||!vh)return;
+  var scale=Math.min(vw/cfg.width,vh/cfg.height);
+  root.style.position='absolute';
+  root.style.width=cfg.width+'px';
+  root.style.height=cfg.height+'px';
+  root.style.left=((vw-cfg.width*scale)/2)+'px';
+  root.style.top=((vh-cfg.height*scale)/2)+'px';
+  root.style.transformOrigin='0 0';
+  root.style.transform='scale('+scale+')';
+}
+if(typeof window.addEventListener==='function')
+  window.addEventListener('resize',__fitRoot);
 window.__setFrame=function(f){
   window.__frame=f;window.__hookIdx=0;window.__effects=[];window.__seqStack=[];window.__frameCallbacks=[];
   if(!window.__comp)throw new Error('Komposisi belum dimuat');
@@ -661,6 +687,7 @@ window.__setFrame=function(f){
     if(typeof c==='string'||typeof c==='number'){root.appendChild(document.createTextNode(String(c)));return;}
     if(c.nodeType)root.appendChild(c);
   })(el);
+  __fitRoot();
   var effects=window.__effects;window.__effects=[];
   effects.forEach(function(fn){var cleanup=fn();});
   __renderThree();
@@ -669,7 +696,7 @@ window.__capture=function(f){
   try{
     window.__setFrame(f);
     var canvas=__composite();
-    var url=canvas.toDataURL('image/jpeg',0.92);
+    var url=canvas.toDataURL('image/jpeg',0.85);
     if(!url||url.length<100)return 'ERR:capture-kosong:'+String(url).slice(0,40);
     return url;
   }catch(e){return 'ERR:js:'+(e&&e.message||e);}
