@@ -271,6 +271,8 @@ struct ContentView: View {
     @State private var saveMessage: String?
     @State private var selectedZipPath: String?
     @State private var isLoadingProject = false
+    @State private var previewFrame: Int = 0
+    @State private var bottomBarHeight: CGFloat = 96
 
     static let presets: [ResolutionPreset] = [
         ResolutionPreset(id: "1080x1920", label: "1080×1920 Vertikal", width: 1080, height: 1920),
@@ -281,6 +283,7 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
+            ZStack(alignment: .bottom) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     header
@@ -304,14 +307,27 @@ struct ContentView: View {
                     .animation(.easeInOut(duration: 0.2), value: mode)
                 }
                 .padding(.horizontal, 20)
-                .padding(.vertical, 16)
+                .padding(.top, 16)
+                // Ruang di akhir scroll setinggi bottom bar melayang + margin,
+                // supaya konten terakhir bisa discroll penuh ke atas bar.
+                .padding(.bottom, bottomBarHeight + 24)
+            }
+            bottomBar
+                .background(
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { bottomBarHeight = geo.size.height }
+                            .onChange(of: geo.size.height) { _, h in
+                                bottomBarHeight = h
+                            }
+                    }
+                )
             }
             .background(AmbientBackground())
             .foregroundStyle(Theme.text)
             .tint(Theme.accent)
             .preferredColorScheme(.dark)
             .toolbar(.hidden, for: .navigationBar)
-            .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
             .alert("Render gagal", isPresented: Binding(
                 get: { errorMessage != nil },
                 set: { if !$0 { errorMessage = nil } }
@@ -354,7 +370,7 @@ struct ContentView: View {
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 6) {
-                Text("0.1.1 beta")
+                Text("0.1.2 beta")
                     .font(.system(.caption2, design: .monospaced).weight(.medium))
                     .foregroundStyle(Theme.accent)
                     .padding(.horizontal, 8)
@@ -376,7 +392,7 @@ struct ContentView: View {
         .padding(14)
         .glassPanel(radius: 24)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Code2Video versi 0.1.1 beta, \(folderZips.count) file zip di folder")
+        .accessibilityLabel("Code2Video versi 0.1.2 beta, \(folderZips.count) file zip di folder")
     }
 
     /// Switch mode custom: pill dengan indikator amber meluncur.
@@ -518,6 +534,28 @@ struct ContentView: View {
         .accessibilityHidden(true)
     }
 
+    /// Kotak stage: preview mengisi lebar stage (dibatasi tinggi maks),
+    /// di tengah, aspek persis komposisi. Corner marks + chip jadi overlay
+    /// kotak ini, jadi selalu di sudut preview, bukan sudut stage.
+    /// (ZStack lama melebar selebar stage gara-gara GeometryReader corner
+    /// marks, preview-nya nempel kiri dan ruang kosong menumpuk di kanan.)
+    private func stageBox<Content: View, Chip: View>(
+        aspect: CGFloat,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder chip: () -> Chip
+    ) -> some View {
+        Color.clear
+            .aspectRatio(aspect, contentMode: .fit)
+            .frame(maxHeight: 560)
+            .overlay { content() }
+            .overlay { cornerMarks }
+            .overlay(alignment: .topLeading) {
+                chip().padding(14)
+            }
+            .previewFrame()
+            .frame(maxWidth: .infinity)
+    }
+
     /// Action bar lengket di bawah: render / progress / batal selalu terlihat.
     private var bottomBar: some View {
         VStack(spacing: 10) {
@@ -626,13 +664,13 @@ struct ContentView: View {
                 .accessibilityLabel("Muat ulang preview")
             }
             VStack(spacing: 10) {
-                timelineRuler(fraction: 0)
-                ZStack(alignment: .topLeading) {
-                    PreviewWebView(html: previewHTML(), token: previewToken)
-                        .aspectRatio(CGFloat(resolution.width) / CGFloat(resolution.height), contentMode: .fit)
-                        .frame(maxHeight: 420)
-                        .previewFrame()
-                    cornerMarks
+                timelineRuler(fraction: Double(previewFrame)
+                    / Double(max(Int(duration) * fps, 1)))
+                stageBox(aspect: CGFloat(resolution.width) / CGFloat(resolution.height)) {
+                    PreviewWebView(html: previewHTML(), token: previewToken) { frame in
+                        previewFrame = frame
+                    }
+                } chip: {
                     Text("LIVE")
                         .font(.system(.caption2, design: .monospaced).weight(.semibold))
                         .foregroundStyle(Theme.onPrimary)
@@ -642,14 +680,13 @@ struct ContentView: View {
                         .clipShape(Capsule())
                         .overlay(Capsule().stroke(Color.white.opacity(0.6), lineWidth: 1))
                         .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
-                        .padding(14)
                 }
                 HStack {
-                    Text("f 0 / \(Int(duration) * fps)")
+                    Text("f \(previewFrame) / \(Int(duration) * fps)")
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(Theme.secondary)
                     Spacer()
-                    Text("00:00.0 · loop \(Int(duration)) dtk")
+                    Text("\(timecode(frame: previewFrame, fps: fps)) · loop \(Int(duration)) dtk")
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(Theme.muted)
                 }
@@ -971,12 +1008,9 @@ struct ContentView: View {
                         VStack(spacing: 10) {
                             timelineRuler(fraction: cfg.durationInFrames > 1
                                 ? scrubFrame / Double(cfg.durationInFrames - 1) : 0)
-                            ZStack(alignment: .topLeading) {
+                            stageBox(aspect: CGFloat(cfg.width) / CGFloat(cfg.height)) {
                                 ProjectPreviewWebView(webView: wv)
-                                    .aspectRatio(CGFloat(cfg.width) / CGFloat(cfg.height), contentMode: .fit)
-                                    .frame(maxHeight: 420)
-                                    .previewFrame()
-                                cornerMarks
+                            } chip: {
                                 Text(timecode(frame: Int(scrubFrame), fps: cfg.fps))
                                     .font(.system(.caption2, design: .monospaced).weight(.semibold))
                                     .foregroundStyle(Theme.onPrimary)
@@ -986,7 +1020,6 @@ struct ContentView: View {
                                     .clipShape(Capsule())
                                     .overlay(Capsule().stroke(Color.white.opacity(0.6), lineWidth: 1))
                                     .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
-                                    .padding(14)
                             }
                             HStack(spacing: 12) {
                                 Text("f \(Int(scrubFrame))")
@@ -1148,12 +1181,10 @@ struct ContentView: View {
     private func resultSection(url: URL) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionLabel(title: "Hasil")
-            ZStack {
+            stageBox(aspect: resultAspect) {
                 VideoPlayer(player: AVPlayer(url: url))
-                    .aspectRatio(resultAspect, contentMode: .fit)
-                    .frame(maxHeight: 420)
-                    .previewFrame()
-                cornerMarks
+            } chip: {
+                EmptyView()
             }
             .padding(12)
             .background(.ultraThinMaterial)
@@ -1251,19 +1282,44 @@ struct ContentView: View {
           if (!c || typeof renderFrame !== 'function') return;
           c.width = \(pw); c.height = \(ph);
           var start = performance.now();
+          var lastFrame = -1;
           function loop(now){
             var t = ((now - start) / 1000) % \(duration);
-            try { renderFrame(t, Math.floor(t * \(fps)), \(fps)); } catch(e) {}
+            var frame = Math.floor(t * \(fps));
+            try { renderFrame(t, frame, \(fps)); } catch(e) {}
+            if (frame !== lastFrame) {
+              lastFrame = frame;
+              try {
+                window.webkit.messageHandlers.frame.postMessage(frame);
+              } catch(e) {}
+            }
             requestAnimationFrame(loop);
           }
           requestAnimationFrame(loop);
         })();
         </script>
         """
-        if let range = code.range(of: "</body>", options: .caseInsensitive) {
-            return code.replacingCharacters(in: range, with: script + "</body>")
+        // Tanpa viewport meta, WKWebView memakai layout viewport ~980px:
+        // canvas width:100vw jadi jauh lebih lebar dari kotak preview dan
+        // isinya kepotong kanan. Paksa viewport selebar webview dan canvas
+        // persis 100% kotak preview (aspeknya sama dengan komposisi).
+        let headFix = """
+        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+        <style>
+        html,body{margin:0!important;padding:0!important;width:100%;height:100%;overflow:hidden}
+        canvas#c{width:100%!important;height:100%!important;display:block}
+        </style>
+        """
+        var html = code
+        if let range = html.range(of: "</head>", options: .caseInsensitive) {
+            html.replaceSubrange(range, with: headFix + "</head>")
+        } else {
+            html = headFix + html
         }
-        return code + script
+        if let range = html.range(of: "</body>", options: .caseInsensitive) {
+            return html.replacingCharacters(in: range, with: script + "</body>")
+        }
+        return html + script
     }
 }
 
@@ -1272,11 +1328,14 @@ struct ContentView: View {
 struct PreviewWebView: UIViewRepresentable {
     let html: String
     let token: Int
+    var onFrame: (Int) -> Void = { _ in }
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(onFrame: onFrame) }
 
     func makeUIView(context: Context) -> WKWebView {
-        let webView = WKWebView()
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(context.coordinator, name: "frame")
+        let webView = WKWebView(frame: .zero, configuration: config)
         webView.isOpaque = true
         webView.backgroundColor = .black
         webView.scrollView.isScrollEnabled = false
@@ -1286,14 +1345,27 @@ struct PreviewWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
+        context.coordinator.onFrame = onFrame
         if context.coordinator.lastToken != token {
             context.coordinator.lastToken = token
             webView.loadHTMLString(html, baseURL: nil)
         }
     }
 
-    final class Coordinator {
+    final class Coordinator: NSObject, WKScriptMessageHandler {
         var lastToken: Int = -1
+        var onFrame: (Int) -> Void
+
+        init(onFrame: @escaping (Int) -> Void) {
+            self.onFrame = onFrame
+        }
+
+        func userContentController(_ userContentController: WKUserContentController,
+                                   didReceive message: WKScriptMessage) {
+            guard message.name == "frame",
+                  let frame = (message.body as? NSNumber)?.intValue else { return }
+            DispatchQueue.main.async { [onFrame] in onFrame(frame) }
+        }
     }
 }
 
