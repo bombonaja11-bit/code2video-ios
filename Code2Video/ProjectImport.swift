@@ -7,6 +7,8 @@ struct ImportedProject {
     var bundleJS: String
     var audioURL: URL?
     var audioName: String?
+    /// Gambar public/ sebagai data URI, kunci nama file + path relatif.
+    var assets: [String: String] = [:]
 }
 
 enum ProjectImportError: LocalizedError {
@@ -43,46 +45,77 @@ enum ProjectImporter {
         }
         let entries = try JSONDecoder().decode([ZipEntry].self, from: Data(json.utf8))
 
-        // Akar proyek = folder yang mengandung src/index.ts(x)
-        guard let indexEntry = entries.first(where: {
-            $0.name.hasSuffix("src/index.ts") || $0.name.hasSuffix("src/index.tsx")
-        }) else {
+        // Akar proyek = folder yang mengandung src/index.*
+        let indexNames = ["src/index.ts", "src/index.tsx", "src/index.js",
+                          "src/index.jsx", "src/index.mjs"]
+        let candidates = entries.filter { e in
+            !e.name.contains("__MACOSX")
+                && indexNames.contains(where: { e.name.hasSuffix($0) })
+        }.sorted { $0.name.count < $1.name.count }
+        guard let indexEntry = candidates.first,
+              let matched = indexNames.first(where: { indexEntry.name.hasSuffix($0) })
+        else {
             throw ProjectImportError.message(
-                "src/index.ts tidak ditemukan di ZIP. Ini bukan proyek Remotion?")
+                "src/index.ts(x) tidak ditemukan di ZIP. Ini bukan proyek Remotion?")
         }
-        let rootPrefix = String(indexEntry.name.dropLast("src/index.ts".count))
-            .replacingOccurrences(of: "src/index.tsx", with: "")
-        let prefix = indexEntry.name.hasSuffix(".tsx")
-            ? String(indexEntry.name.dropLast("src/index.tsx".count))
-            : rootPrefix
+        let prefix = String(indexEntry.name.dropLast(matched.count))
         let projectName = prefix.split(separator: "/").last.map(String.init)
             ?? url.deletingPathExtension().lastPathComponent
 
         var manifest: [String: String] = [:]
-        var audioURL: URL?
-        var audioName: String?
+        var assets: [String: String] = [:]
+        var audioCandidates: [(name: String, rel: String, entry: ZipEntry)] = []
+        let sourceExts = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".json",
+                          ".css", ".scss", ".sass", ".less", ".svg"]
+        let audioExts = [".mp3", ".m4a", ".wav", ".aac", ".flac", ".caf", ".aiff"]
+        let imageMimes: [String: String] = [
+            ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+            ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
+            ".avif": "image/avif",
+        ]
 
         for entry in entries where entry.name.hasPrefix(prefix) && !entry.name.hasSuffix("/") {
             let rel = String(entry.name.dropFirst(prefix.count))
-            let isSource = (rel.hasPrefix("src/")
-                && (rel.hasSuffix(".ts") || rel.hasSuffix(".tsx")
-                    || rel.hasSuffix(".js") || rel.hasSuffix(".jsx")
-                    || rel.hasSuffix(".json")))
+            if rel.contains("__MACOSX") || rel.hasPrefix("node_modules/")
+                || rel.contains("/node_modules/") { continue }
+            let lower = rel.lowercased()
+            let isSource = sourceExts.contains(where: { lower.hasSuffix($0) })
+                && !lower.hasSuffix("package.json")
+                && !lower.hasSuffix("package-lock.json")
+                && !lower.hasSuffix("tsconfig.json")
             let isAudio = rel.hasPrefix("public/")
-                && (rel.hasSuffix(".mp3") || rel.hasSuffix(".m4a")
-                    || rel.hasSuffix(".wav") || rel.hasSuffix(".aac"))
-            guard isSource || isAudio else { continue }
+                && audioExts.contains(where: { lower.hasSuffix($0) })
+            let imageExt = imageMimes.keys.first(where: { lower.hasSuffix($0) })
+            let isImage = rel.hasPrefix("public/") && imageExt != nil
+            guard isSource || isAudio || isImage else { continue }
+            if isAudio {
+                audioCandidates.append(((rel as NSString).lastPathComponent, rel, entry))
+                continue
+            }
             let raw = try extract(entry: entry, from: data)
             if isSource {
                 manifest[rel] = String(decoding: raw, as: UTF8.self)
-            } else if audioURL == nil {
-                let tmp = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("c2v-audio-\(Int(Date().timeIntervalSince1970))")
-                    .appendingPathExtension((rel as NSString).pathExtension)
-                try raw.write(to: tmp)
-                audioURL = tmp
-                audioName = (rel as NSString).lastPathComponent
             }
+            if isImage, let ext = imageExt, raw.count <= 8 * 1024 * 1024 {
+                let uri = "data:\(imageMimes[ext]!);base64,\(raw.base64EncodedString())"
+                assets[(rel as NSString).lastPathComponent] = uri
+                assets[String(rel.dropFirst("public/".count))] = uri
+            }
+        }
+        // Audio: utamakan audio.mp3, selain itu urutan nama pertama.
+        audioCandidates.sort {
+            ($0.name == "audio.mp3" ? 0 : 1, $0.name) < ($1.name == "audio.mp3" ? 0 : 1, $1.name)
+        }
+        var audioURL: URL?
+        var audioName: String?
+        if let chosen = audioCandidates.first {
+            let raw = try extract(entry: chosen.entry, from: data)
+            let tmp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("c2v-audio-\(Int(Date().timeIntervalSince1970))")
+                .appendingPathExtension((chosen.rel as NSString).pathExtension)
+            try raw.write(to: tmp)
+            audioURL = tmp
+            audioName = chosen.name
         }
 
         let manifestData = try JSONSerialization.data(withJSONObject: manifest)
@@ -92,7 +125,8 @@ enum ProjectImporter {
             throw ProjectImportError.message(String(bundle.dropFirst(4)))
         }
         return ImportedProject(name: projectName, bundleJS: bundle,
-                               audioURL: audioURL, audioName: audioName)
+                               audioURL: audioURL, audioName: audioName,
+                               assets: assets)
     }
 
     /// Ekstrak satu entry: stored disalin, deflate di-inflate.
@@ -110,9 +144,18 @@ enum ProjectImporter {
             return compressed
         }
         guard entry.method == 8 else {
+            let methodName: String
+            switch entry.method {
+            case 12: methodName = "bzip2"
+            case 14: methodName = "LZMA"
+            case 93: methodName = "zstd"
+            case 9: methodName = "deflate64"
+            default: methodName = "metode \(entry.method)"
+            }
             throw ProjectImportError.message(
-                "Metode kompresi ZIP \(entry.method) tidak didukung (\(entry.name))")
+                "ZIP memakai kompresi \(methodName) yang belum didukung (\(entry.name)); buat ulang ZIP dengan deflate biasa")
         }
+        if entry.size == 0 { return Data() }
         var dst = Data(count: entry.size)
         let written: Int = dst.withUnsafeMutableBytes { dstRaw in
             compressed.withUnsafeBytes { srcRaw in

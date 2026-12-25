@@ -39,21 +39,42 @@ final class ProjectEngine: ObservableObject {
         return js
     }()
 
-    static func shellHTML(bundleJS: String) -> String {
+    /// Escape agar string proyek berisi "</script>" tidak memutus shell.
+    private static func escapeScript(_ js: String) -> String {
+        js.replacingOccurrences(of: "</script", with: "<\\/script",
+                                options: .caseInsensitive)
+    }
+
+    static func shellHTML(bundleJS: String, assets: [String: String] = [:]) -> String {
         let vendorJS = threeVendorJS ?? "window.__vendorMissing=true;"
         let vendor = bundleJS.hasPrefix("/*c2v-three*/")
-            ? "<script>" + vendorJS + "</script>"
+            ? "<script>try{" + escapeScript(vendorJS)
+                + "}catch(e){window.__bundleError='vendor three: '+(e&&e.stack||e);}</script>"
             : ""
+        let assetsJSON = (try? JSONSerialization.data(withJSONObject: assets))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         return """
         <!doctype html><html><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1">
         <style>html,body{margin:0;padding:0;background:#000;height:100%;overflow:hidden}
         #root{position:absolute;inset:0}canvas{width:100%;height:100%;display:block}</style>
         </head><body><div id="root"></div>
+        <script>window.__assets=\(assetsJSON);</script>
         \(vendor)
-        <script>\(bundleJS)</script>
+        <script>try{\(escapeScript(bundleJS))}catch(e){window.__bundleError=String(e&&e.stack||e);}</script>
         </body></html>
         """
+    }
+
+    /// Pesan asli exception JS dari WKWebView (bukan generik
+    /// "A JavaScript exception occurred").
+    static func jsErrorMessage(_ error: Error) -> String {
+        let ns = error as NSError
+        if let msg = ns.userInfo["WKJavaScriptExceptionMessage"] as? String,
+           !msg.isEmpty {
+            return msg
+        }
+        return error.localizedDescription
     }
 
     /// Muat bundle ke WebView dan baca config komposisi.
@@ -62,9 +83,14 @@ final class ProjectEngine: ObservableObject {
         config = nil
         let wv = makeWebView(width: 1080, height: 1920)
         webView = wv
-        try await loadHTML(Self.shellHTML(bundleJS: project.bundleJS), in: wv)
+        try await loadHTML(Self.shellHTML(bundleJS: project.bundleJS, assets: project.assets), in: wv)
         let js = String(cString: c2v_project_config_js())
-        let result = try await wv.evaluateJavaScript(js)
+        let result: Any?
+        do {
+            result = try await wv.evaluateJavaScript(js)
+        } catch {
+            throw RenderError.jsError(Self.jsErrorMessage(error))
+        }
         guard let text = result as? String else {
             throw RenderError.jsError("config komposisi tidak terbaca")
         }
@@ -84,7 +110,12 @@ final class ProjectEngine: ObservableObject {
     func preview(frame: Int) async throws {
         guard !isRendering, let wv = webView else { return }
         let js = String(cString: c2v_project_preview_js(UInt32(max(frame, 0))))
-        let result = try await wv.evaluateJavaScript(js)
+        let result: Any?
+        do {
+            result = try await wv.evaluateJavaScript(js)
+        } catch {
+            throw RenderError.jsError(Self.jsErrorMessage(error))
+        }
         if let text = result as? String, text.hasPrefix("ERR:") {
             throw RenderError.jsError(String(text.dropFirst(7)))
         }
@@ -102,8 +133,12 @@ final class ProjectEngine: ObservableObject {
 
         // WebView render terpisah dari preview, canvas resolusi penuh.
         let wv = makeWebView(width: cfg.width, height: cfg.height)
-        try await loadHTML(Self.shellHTML(bundleJS: project.bundleJS), in: wv)
-        _ = try await wv.evaluateJavaScript(String(cString: c2v_project_config_js()))
+        try await loadHTML(Self.shellHTML(bundleJS: project.bundleJS, assets: project.assets), in: wv)
+        do {
+            _ = try await wv.evaluateJavaScript(String(cString: c2v_project_config_js()))
+        } catch {
+            throw RenderError.jsError(Self.jsErrorMessage(error))
+        }
 
         // Dua tahap: render video TANPA audio dulu, mux audio belakangan.
         // Satu writer video+audio deadlock di ~frame 31-35: writer berhenti
@@ -159,7 +194,7 @@ final class ProjectEngine: ObservableObject {
                 result = try await wv.evaluateJavaScript(js)
             } catch {
                 writer.cancelWriting()
-                throw RenderError.jsError(error.localizedDescription)
+                throw RenderError.jsError(Self.jsErrorMessage(error))
             }
             guard let dataURL = result as? String else {
                 writer.cancelWriting()
