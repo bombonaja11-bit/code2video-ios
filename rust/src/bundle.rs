@@ -2932,6 +2932,43 @@ fn skip_type_expr(sc: &mut Scanner) {
             }
             _ => break,
         }
+        // Postfix tipe: [] (array) dan [K] (indexed access) berlaku
+        // untuk semua tipe primer, bukan cuma ident: {a:number}[],
+        // (string|number)[], [number,string][], Foo['bar'], dst.
+        // Tanpa ini sisa "[]" bocor ke output (const X[] = ...) dan
+        // seluruh bundle gagal parse -> __getConfig undefined.
+        loop {
+            let save = sc.pos;
+            sc.skip_ws_comments();
+            if sc.peek() != Some('[') {
+                sc.pos = save;
+                break;
+            }
+            // Lewati kurung siku seimbang: [] maupun ['kunci']/ [keyof T]
+            let mut depth = 0i32;
+            let mut closed = false;
+            while let Some(c) = sc.bump() {
+                match c {
+                    '[' | '(' | '{' => depth += 1,
+                    ']' | ')' | '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            closed = true;
+                            break;
+                        }
+                    }
+                    '"' | '\'' | '`' => {
+                        sc.pos -= 1;
+                        copy_string_like(sc);
+                    }
+                    _ => {}
+                }
+            }
+            if !closed {
+                sc.pos = save;
+                break;
+            }
+        }
         let save = sc.pos;
         sc.skip_ws_comments();
         if matches!(sc.peek(), Some('|') | Some('&')) {
@@ -3950,4 +3987,31 @@ mod tests {
         assert!(js.contains("Sintetis & kawan"), "{js}");
         assert!(js.contains("...items"), "{js}");
     }
+
+    #[test]
+    fn object_type_array_annotation_promo() {
+        // Regresi promo v2: const HEADLINES: {words:string[];sub:string}[]
+        // menyisakan "[]" bocor -> bundle gagal parse -> __getConfig
+        // undefined. Postfix [] harus berlaku untuk tipe objek/kurung/
+        // tuple juga, bukan cuma ident (HeroState[] sudah jalan).
+        let m = manifest(&[
+            ("src/index.ts", "import {registerRoot} from 'remotion';import {Root} from './Root';registerRoot(Root);"),
+            ("src/Root.tsx", "import {Composition} from 'remotion';import {Promo} from './Promo';export const Root=()=><Composition id=\"P\" component={Promo} durationInFrames={1} fps={30} width={10} height={10}/>;" ),
+            ("src/Promo.tsx", "import {useRef} from 'react';\ntype HeroState={w:number; // lebar\n accent:string;};\nconst STATES: HeroState[]=[{w:1,accent:'a'}];\nconst HEADLINES: {words: string[]; sub: string}[]=[{words:['A'],sub:'b'}];\nconst pasangan: [number,string][]=[[1,'a']];\nconst campuran: (string|number)[]=['a',1];\nconst kunci: HeroState['accent']='a';\nfunction mixState(a: HeroState, b: HeroState, t: number): HeroState { const m=(k: keyof HeroState)=>a[k] as number; return a; }\nconst draw=(ctx: CanvasRenderingContext2D, frame: number, springs: number[])=>springs[0];\nconst lines: string[]=[''];\nexport const Promo=()=>{const ref=useRef<HTMLCanvasElement>(null);return <canvas ref={ref}/>;};"),
+        ]);
+        let js = bundle_project(&m);
+        assert!(!js.starts_with("ERR:"), "{js}");
+        assert!(js.contains("const STATES="), "{js}");
+        assert!(js.contains("const HEADLINES="), "{js}");
+        assert!(js.contains("const pasangan="), "{js}");
+        assert!(js.contains("const campuran="), "{js}");
+        assert!(js.contains("const kunci='a'"), "{js}");
+        assert!(js.contains("function mixState(a, b, t)"), "{js}");
+        assert!(!js.contains("keyof"), "{js}");
+        assert!(!js.contains("as number"), "{js}");
+        assert!(!js.contains("HeroState"), "{js}");
+        assert!(js.contains("useRef(null)"), "{js}");
+        assert!(!js.contains("[] =") && !js.contains("[]="), "sisa postfix bocor: {js}");
+    }
+
 }
