@@ -15,6 +15,8 @@ targets:
       properties:
         CFBundleDisplayName: Code2Video
         UILaunchScreen: {}
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         NSPhotoLibraryAddUsageDescription: Code2Video menyimpan video hasil render kode kamu ke Foto.
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
