@@ -277,7 +277,9 @@ struct ContentView: View {
                         Text("Frame \(Int(scrubFrame))").font(.footnote.monospacedDigit())
                         Slider(value: $scrubFrame,
                                in: 0...Double(max(cfg.durationInFrames - 1, 1)), step: 1)
+                            .disabled(projectEngine.isRendering)
                             .onChange(of: scrubFrame) { _, v in
+                                guard !projectEngine.isRendering else { return }
                                 Task { try? await projectEngine.preview(frame: Int(v)) }
                             }
                     }

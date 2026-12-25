@@ -82,7 +82,7 @@ final class ProjectEngine: ObservableObject {
     func previewWebView() -> WKWebView? { webView }
 
     func preview(frame: Int) async throws {
-        guard let wv = webView else { return }
+        guard !isRendering, let wv = webView else { return }
         let js = String(cString: c2v_project_preview_js(UInt32(max(frame, 0))))
         let result = try await wv.evaluateJavaScript(js)
         if let text = result as? String, text.hasPrefix("ERR:") {
@@ -151,6 +151,8 @@ final class ProjectEngine: ObservableObject {
         audio?.start()
 
         let total = cfg.durationInFrames
+        var lastUIUpdate = Date.distantPast
+        var lastYield = Date()
         for i in 0..<total {
             if cancelRequested {
                 writer.cancelWriting()
@@ -174,38 +176,64 @@ final class ProjectEngine: ObservableObject {
                 writer.cancelWriting()
                 throw RenderError.jsError(String(dataURL.dropFirst(4)))
             }
-            // autoreleasepool per frame: render panjang (3000+ frame)
-            // tidak menumpuk PNG/UIImage di memori.
-            var appendError: String?
-            autoreleasepool {
-                guard let comma = dataURL.firstIndex(of: ","),
-                      let png = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])),
-                      let image = UIImage(data: png),
-                      let cg = image.cgImage,
-                      let buffer = RenderEngine.pixelBuffer(
-                          from: cg, width: cfg.width, height: cfg.height,
-                          pool: adaptor.pixelBufferPool)
-                else {
-                    appendError = "frame \(i) gagal dibaca (dataURL \(dataURL.count) char, awal: \(dataURL.prefix(60)))"
-                    return
+            // Tunggu writer siap TANPA memblokir main thread (dulu
+            // Thread.sleep di sini bikin UI freeze total & tombol
+            // batal tidak bisa disentuh).
+            while !videoInput.isReadyForMoreMediaData {
+                // Writer bisa berhenti menerima video kalau audio
+                // tertinggal (interleaving): pompa audio di dalam loop
+                // tunggu, kalau tidak deadlock permanen (~frame 31).
+                audio?.pump(until: Double(i + 1) / Double(cfg.fps))
+                if cancelRequested {
+                    writer.cancelWriting()
+                    try? FileManager.default.removeItem(at: outURL)
+                    throw RenderError.cancelled
                 }
-                while !videoInput.isReadyForMoreMediaData && !cancelRequested {
-                    Thread.sleep(forTimeInterval: 0.005)
-                }
-                let time = CMTime(value: CMTimeValue(i), timescale: CMTimeScale(cfg.fps))
-                if !adaptor.append(buffer, withPresentationTime: time) {
-                    appendError = writer.error?.localizedDescription ?? "append frame gagal"
-                }
+                try? await Task.sleep(nanoseconds: 5_000_000)
             }
+            // Decode JPEG + gambar ke pixel buffer 1080x1920 itu berat:
+            // kerjakan di background supaya main thread tetap responsif.
+            // Append tetap serial (di-await per frame).
+            let frameIndex = i
+            let appendError: String? = await Task.detached(priority: .userInitiated) {
+                autoreleasepool { () -> String? in
+                    guard let comma = dataURL.firstIndex(of: ","),
+                          let jpeg = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])),
+                          let image = UIImage(data: jpeg),
+                          let cg = image.cgImage,
+                          let buffer = RenderEngine.pixelBuffer(
+                              from: cg, width: cfg.width, height: cfg.height,
+                              pool: adaptor.pixelBufferPool)
+                    else {
+                        return "frame \(frameIndex) gagal dibaca (dataURL \(dataURL.count) char, awal: \(dataURL.prefix(60)))"
+                    }
+                    let time = CMTime(value: CMTimeValue(frameIndex),
+                                      timescale: CMTimeScale(cfg.fps))
+                    if !adaptor.append(buffer, withPresentationTime: time) {
+                        return writer.error?.localizedDescription ?? "append frame gagal"
+                    }
+                    return nil
+                }
+            }.value
             if let appendError {
                 writer.cancelWriting()
                 throw RenderError.writerFailed(appendError)
             }
             // Suplai audio sampai waktu frame ini supaya writer tidak macet.
             audio?.pump(until: Double(i + 1) / Double(cfg.fps))
-            progress = Double(i + 1) / Double(total)
-            if i % 10 == 0 || i == total - 1 {
+            // Update UI di-throttle 250ms: @Published tiap frame bikin
+            // SwiftUI re-render terus dan sentuhan terasa macet.
+            let now = Date()
+            if i == total - 1 || now.timeIntervalSince(lastUIUpdate) >= 0.25 {
+                lastUIUpdate = now
+                progress = Double(i + 1) / Double(total)
                 statusText = "Render frame \(i + 1)/\(total)…"
+            }
+            // Beri main runloop kesempatan memproses sentuhan (batal)
+            // minimal tiap ~50ms.
+            if now.timeIntervalSince(lastYield) >= 0.05 {
+                lastYield = now
+                try? await Task.sleep(nanoseconds: 1_000_000)
             }
         }
 
