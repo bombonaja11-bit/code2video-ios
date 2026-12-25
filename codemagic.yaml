@@ -1,0 +1,58 @@
+workflows:
+  code2video-unsigned-ipa:
+    name: Code2Video unsigned IPA (iOS 17)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - name: Build Rust core (aarch64-apple-ios)
+        script: |
+          set -euo pipefail
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustc --version
+          rustup target add aarch64-apple-ios
+          IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo build --release \
+            --target aarch64-apple-ios \
+            --manifest-path rust/Cargo.toml
+          ls -lh rust/target/aarch64-apple-ios/release/libcode2video_core.a
+      - name: Install XcodeGen and generate project
+        script: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen generate
+      - name: Build Code2Video unsigned
+        script: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild \
+            -project Code2Video.xcodeproj \
+            -scheme Code2Video \
+            -configuration Release \
+            -sdk iphoneos \
+            SYMROOT=$PWD/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            IPHONEOS_DEPLOYMENT_TARGET=17.0 \
+            build
+      - name: Package and verify IPA
+        script: |
+          set -euo pipefail
+          APP_PATH=$(find build -type d -name "*.app" | head -n 1)
+          echo "App: $APP_PATH"
+          test -n "$APP_PATH"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP_PATH/Info.plist"
+          rm -rf Payload Code2Video-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qr Code2Video-unsigned.ipa Payload
+          ls -lh Code2Video-unsigned.ipa
+          shasum -a 256 Code2Video-unsigned.ipa
+    artifacts:
+      - Code2Video-unsigned.ipa

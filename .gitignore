@@ -1,0 +1,6 @@
+rust/target/
+build/
+Payload/
+*.ipa
+Code2Video.xcodeproj/
+Code2Video/Info.plist
