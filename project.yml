@@ -20,6 +20,8 @@ targets:
       path: Code2Video/Info.plist
       properties:
         CFBundleDisplayName: Code2Video
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen: {}
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
