@@ -145,17 +145,18 @@ Code2Video/
   Renderer.swift             shell render: WebView + AVAssetWriter,
                              rencana/script dari Rust
   Examples.swift             wrapper Swift ke contoh dari Rust
+  Vendor/three-vendor.js     three 0.169.0 + 3 examples (resource app)
   Code2Video-Bridging-Header.h  jembatan Swift <-> code2video.h
 ```
 
 
 ## Mode Proyek ZIP (Remotion)
 
-Pilih file `.zip` proyek Remotion canvas 2D (struktur seperti
-`sumur-belakang-part1-fix.zip`: `src/index.ts` registerRoot, `Root.tsx`
-Composition, `Episode.tsx` menggambar ke canvas, modul lokal
-kit/Scenes/World/Character, `timeline.json`/`env.json`,
-`public/audio.mp3`). App membaca config komposisi (id, resolusi, fps,
+Pindahkan file `.zip` proyek Remotion ke folder Code2Video (Files >
+On My iPhone > Code2Video); app mendeteksinya otomatis. Proyek canvas
+2D (seperti `sumur-belakang-part1-fix.zip`) dan three.js/WebGL
+(seperti `toko-penukar-ingatan-v2.zip`: `@react-three/fiber`,
+`@remotion/three`, `@remotion/media-utils`) sama-sama didukung. App membaca config komposisi (id, resolusi, fps,
 jumlah frame), preview bisa di-scrub per frame, lalu render
 deterministik frame demi frame jadi MP4 H.264 + audio AAC dari
 `public/*.mp3` (dipotong sepanjang durasi video; audio lebih pendek
@@ -168,23 +169,39 @@ di-inflate pakai Compression framework — `COMPRESSION_ZLIB` di
 mengirim manifest teks sumber ke Rust, Rust membundle jadi satu JS
 dengan shim Remotion/React minimal (`useCurrentFrame`, `useVideoConfig`,
 `AbsoluteFill`, `Audio`, `Sequence`, `interpolate`, `spring`, `Easing`,
-hooks dasar; live binding `export let` dipertahankan), WKWebView
-menjalankannya, tiap frame diambil via `__capture(frame)` ->
-`canvas.toDataURL('image/png')`.
+hooks dasar; live binding `export let` dipertahankan) plus shim R3F
+minimal (`ThreeCanvas`/`Canvas`, `useThree`, `useFrame`, elemen three
+seperti `<mesh>`/`<directionalLight>`/geometri/material), WKWebView
+menjalankannya, tiap frame di-composite (canvas WebGL/2D + overlay DOM
+judul/subtitle/vignette) lalu diambil via `__capture(frame)` ->
+JPEG kualitas 0.92 (PNG 1080x1920 ber-noise terlalu besar untuk
+transfer WKWebView). Proyek three ditandai `/*c2v-three*/` di awal
+bundle; Swift memuat `Code2Video/Vendor/three-vendor.js` (three
+0.169.0 + RoomEnvironment/RoundedBoxGeometry/Reflector, regenerasi:
+`node tools/vendor-three.mjs`) sebelum bundle.
 
 ### Batasan jujur
 
-- **Proyek three.js/WebGL belum didukung** (mis. Toko Penukar Ingatan:
-  `three`, `@react-three/fiber`, `@remotion/three`,
-  `@remotion/media-utils`). App menolaknya dengan pesan jelas, bukan
-  render rusak diam-diam. Jalur capture saat ini canvas 2D saja.
-- Paket npm lain di luar `remotion`/`react`/`react-dom` dan modul lokal
-  ditolak dengan pesan jelas.
+- **three.js didukung** lewat vendor 0.169.0 di app. Modul
+  `three/examples/...` yang dibundle hanya RoomEnvironment,
+  RoundedBoxGeometry, Reflector; examples lain error jelas.
+  `@react-three/drei`, `@remotion/skia/lottie/gif` belum didukung.
+- `@remotion/media-utils` di-stub: `visualizeAudio` mengembalikan nol
+  (audio tidak dianalisis di HP), jadi animasi berbasis volume audio
+  (mis. gerak mulut Toko) diam; audio tetap di-mux ke MP4.
+- Overlay DOM di-composite manual untuk subset style umum
+  (background solid/gradient, teks absolut, font/color/textAlign/
+  textShadow/opacity). Layout DOM rumit (flex/grid kompleks) bisa
+  meleset dari browser.
+- Paket npm lain di luar `remotion`/`react`/`react-dom`/`three`/
+  `@react-three/fiber`/`@remotion/three`/`@remotion/media-utils` dan
+  modul lokal ditolak dengan pesan jelas.
 - Aset eksternal (gambar/font dari internet atau `staticFile` selain
   audio) tidak dimuat; font sistem saja (Georgia, sans-serif, dst).
   Gambar cross-origin akan membuat canvas tainted.
-- Render panjang itu lambat: proyek 108,5 detik = 3255 frame PNG
+- Render panjang itu lambat: proyek 108,5 detik = 3255 frame
   1080x1920 satu per satu di HP, perkiraan kasar puluhan menit.
+  Proyek three (1968 frame, shadow 2048 + Reflector) juga berat.
   Ada progress + tombol batal; memori dijaga per frame
   (autoreleasepool), tapi layar jangan dikunci selama render.
 - TS yang didukung yang ringan (anotasi umum, `type`/`interface`,
@@ -196,9 +213,14 @@ menjalankannya, tiap frame diambil via `__capture(frame)` ->
 ```bash
 cargo test --manifest-path rust/Cargo.toml
 node tools/test-bundle.mjs /path/ke/folder-proyek-hasil-unzip
+NODE_PATH=/path/ke/node_modules node tools/test-three.mjs \
+  /path/ke/folder-proyek 0,900,1900 /tmp/c2v-frames
 ```
 
 Harness Node membundle proyek asli pakai Rust CLI yang sama
 (`rust/examples/bundle_cli.rs`), mengevaluasi hasilnya dengan stub
 DOM/canvas pencatat, dan merender frame 0/900/3000/terakhir untuk
-memastikan config + draw call benar.
+memastikan config + draw call benar. `test-three.mjs` menjalankan
+bundle di Chromium headless asli (WebGL SwiftShader) dengan shell yang
+sama seperti di HP, menyimpan JPEG frame, dan memeriksa statistik
+pikselnya (butuh paket npm `playwright-core` + binary Chromium).

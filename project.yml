@@ -9,7 +9,13 @@ targets:
     platform: iOS
     deploymentTarget: "17.0"
     sources:
-      - Code2Video
+      - path: Code2Video
+        excludes:
+          - "Vendor/**"
+      - path: Code2Video/Vendor/three-vendor.js
+        buildPhase: resources
+      - path: Code2Video/Vendor/LICENSE-three.txt
+        buildPhase: resources
     info:
       path: Code2Video/Info.plist
       properties:
