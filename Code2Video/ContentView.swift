@@ -23,6 +23,7 @@ struct ContentView: View {
     @StateObject private var projectEngine = ProjectEngine()
     @State private var mode: String = "kode"
     @State private var showZipPicker = false
+    @State private var folderZips: [URL] = []
     @State private var projectName: String?
     @State private var scrubFrame: Double = 0
     @State private var projectResultURL: URL?
@@ -81,6 +82,7 @@ struct ContentView: View {
             } message: {
                 Text(saveMessage ?? "")
             }
+            .onAppear { refreshFolderZips() }
             .fileImporter(isPresented: $showZipPicker,
                           allowedContentTypes: [.zip, .data, UTType(filenameExtension: "zip") ?? .data]) { result in
                 handleZipPick(result)
@@ -213,16 +215,39 @@ struct ContentView: View {
     private var projectSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Proyek Remotion (ZIP)").font(.headline)
-            Text("Pilih file .zip proyek Remotion canvas 2D (ada src/index.ts, Root, Episode, public/audio.mp3). Proyek three.js/WebGL belum didukung.")
+            Text("Pindahkan file .zip proyek ke folder Code2Video (Files > On My iPhone > Code2Video), lalu pencet namanya di bawah. Proyek three.js/WebGL belum didukung.")
                 .font(.footnote).foregroundStyle(.secondary)
+            HStack {
+                Text("ZIP di folder Code2Video").font(.subheadline.bold())
+                Spacer()
+                Button { refreshFolderZips() } label: {
+                    Label("Muat ulang", systemImage: "arrow.clockwise").font(.subheadline)
+                }
+            }
+            if folderZips.isEmpty {
+                Text("Belum ada .zip terdeteksi. Pindahkan zip ke Files > On My iPhone > Code2Video, lalu pencet Muat ulang.")
+                    .font(.footnote).foregroundStyle(.orange)
+            } else {
+                ForEach(folderZips, id: \.path) { url in
+                    Button { handleZipPick(.success(url)) } label: {
+                        HStack {
+                            Image(systemName: "doc.zipper")
+                            Text(url.lastPathComponent).lineLimit(1)
+                            Spacer()
+                            Text(fileSizeText(url)).font(.footnote).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 8)
+                    }
+                    .buttonStyle(.bordered).tint(.cyan)
+                }
+            }
             Button {
                 showZipPicker = true
             } label: {
-                Label(projectName == nil ? "Pilih file ZIP" : "Ganti file ZIP",
-                      systemImage: "doc.zipper")
+                Label("Atau pilih lewat Files", systemImage: "folder")
                     .frame(maxWidth: .infinity).padding(.vertical, 8)
             }
-            .buttonStyle(.borderedProminent).tint(.cyan).foregroundStyle(.black)
+            .buttonStyle(.bordered)
 
             if let cfg = projectEngine.config {
                 VStack(alignment: .leading, spacing: 6) {
@@ -284,6 +309,21 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    private func refreshFolderZips() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        guard let docs else { folderZips = []; return }
+        let items = (try? FileManager.default.contentsOfDirectory(
+            at: docs, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        folderZips = items
+            .filter { $0.pathExtension.lowercased() == "zip" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    private func fileSizeText(_ url: URL) -> String {
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        return ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
     }
 
     private func handleZipPick(_ result: Result<URL, Error>) {
