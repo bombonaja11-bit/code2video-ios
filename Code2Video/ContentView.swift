@@ -82,7 +82,7 @@ struct ContentView: View {
                 Text(saveMessage ?? "")
             }
             .fileImporter(isPresented: $showZipPicker,
-                          allowedContentTypes: [.zip]) { result in
+                          allowedContentTypes: [.zip, .data, UTType(filenameExtension: "zip") ?? .data]) { result in
                 handleZipPick(result)
             }
             .sheet(isPresented: $showShare) {
