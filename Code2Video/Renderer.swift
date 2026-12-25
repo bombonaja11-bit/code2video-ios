@@ -212,7 +212,7 @@ final class RenderEngine: ObservableObject {
         return outURL
     }
 
-    private static func pixelBuffer(from cgImage: CGImage, width: Int, height: Int, pool: CVPixelBufferPool?) -> CVPixelBuffer? {
+    nonisolated internal static func pixelBuffer(from cgImage: CGImage, width: Int, height: Int, pool: CVPixelBufferPool?) -> CVPixelBuffer? {
         var buffer: CVPixelBuffer?
         if let pool = pool {
             let status = CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
@@ -254,7 +254,7 @@ final class RenderEngine: ObservableObject {
     }
 }
 
-private final class LoadDelegate: NSObject, WKNavigationDelegate {
+internal final class LoadDelegate: NSObject, WKNavigationDelegate {
     private let completion: (Result<Void, Error>) -> Void
     private var finished = false
 

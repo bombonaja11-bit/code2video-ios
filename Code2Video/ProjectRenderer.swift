@@ -260,7 +260,6 @@ final class AudioMuxer {
             AVLinearPCMBitDepthKey: 16,
             AVLinearPCMIsFloatKey: false,
             AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleavedKey: false,
         ])
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else {
