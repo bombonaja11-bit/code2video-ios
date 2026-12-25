@@ -250,6 +250,10 @@ private extension View {
 }
 
 struct ContentView: View {
+    @AppStorage(L10n.storageKey) private var appLanguage: String = Lang.id.rawValue
+    private var lang: Lang { Lang(rawValue: appLanguage) ?? .id }
+    private func t(_ id: String, _ en: String) -> String { L10n.t(id, en, lang: lang) }
+
     @State private var code: String = Examples.all[0].code
     @State private var selectedExample: String = Examples.all[0].id
     @State private var duration: Double = 5
@@ -328,19 +332,19 @@ struct ContentView: View {
             .tint(Theme.accent)
             .preferredColorScheme(.dark)
             .toolbar(.hidden, for: .navigationBar)
-            .alert("Render gagal", isPresented: Binding(
+            .alert(t("Render gagal", "Render failed"), isPresented: Binding(
                 get: { errorMessage != nil },
                 set: { if !$0 { errorMessage = nil } }
             )) {
-                Button("Oke", role: .cancel) { errorMessage = nil }
+                Button(t("Oke", "OK"), role: .cancel) { errorMessage = nil }
             } message: {
-                Text(errorMessage ?? "")
+                Text(L10n.mapStatus(errorMessage ?? "", lang: lang))
             }
-            .alert("Foto", isPresented: Binding(
+            .alert(t("Foto", "Photos"), isPresented: Binding(
                 get: { saveMessage != nil },
                 set: { if !$0 { saveMessage = nil } }
             )) {
-                Button("Oke", role: .cancel) { saveMessage = nil }
+                Button(t("Oke", "OK"), role: .cancel) { saveMessage = nil }
             } message: {
                 Text(saveMessage ?? "")
             }
@@ -364,13 +368,13 @@ struct ContentView: View {
                 Text("Code2Video")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(Theme.text)
-                Text("render proyek jadi video")
+                Text(t("render proyek jadi video", "render projects into video"))
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 6) {
-                Text("0.1.2 beta")
+                Text("0.1.3 beta")
                     .font(.system(.caption2, design: .monospaced).weight(.medium))
                     .foregroundStyle(Theme.accent)
                     .padding(.horizontal, 8)
@@ -379,6 +383,7 @@ struct ContentView: View {
                     .background(Theme.accentSoft)
                     .clipShape(Capsule())
                     .overlay(Capsule().stroke(Theme.accent.opacity(0.55), lineWidth: 1))
+                languagePill
                 HStack(spacing: 6) {
                     Circle()
                         .fill(folderZips.isEmpty ? Theme.muted : Theme.accent)
@@ -391,8 +396,37 @@ struct ContentView: View {
         }
         .padding(14)
         .glassPanel(radius: 24)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Code2Video versi 0.1.2 beta, \(folderZips.count) file zip di folder")
+    }
+
+    /// Pilihan bahasa: pill kaca ID | EN, tersimpan di @AppStorage.
+    private var languagePill: some View {
+        HStack(spacing: 2) {
+            ForEach(Lang.allCases, id: \.rawValue) { option in
+                Button {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                        appLanguage = option.rawValue
+                    }
+                } label: {
+                    Text(option.label)
+                        .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                        .foregroundStyle(lang == option ? Theme.onPrimary : Theme.secondary)
+                        .frame(width: 36, height: 28)
+                        .background(lang == option ? AnyShapeStyle(Theme.accent)
+                                                    : AnyShapeStyle(Color.clear))
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(option.fullName)
+                .accessibilityAddTraits(lang == option ? [.isSelected] : [])
+            }
+        }
+        .padding(2)
+        .background(.ultraThinMaterial)
+        .clipShape(Capsule())
+        .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(t("Bahasa", "Language"))
     }
 
     /// Switch mode custom: pill dengan indikator amber meluncur.
@@ -414,9 +448,9 @@ struct ContentView: View {
                     .offset(x: mode == "zip" ? half + 2 : 2)
                     .animation(.spring(response: 0.32, dampingFraction: 0.85), value: mode)
                 HStack(spacing: 0) {
-                    modeButton(title: "Kode", icon: "chevron.left.forwardslash.chevron.right",
+                    modeButton(title: t("Kode", "Code"), icon: "chevron.left.forwardslash.chevron.right",
                                value: "kode", width: half)
-                    modeButton(title: "Proyek ZIP", icon: "doc.zipper",
+                    modeButton(title: t("Proyek ZIP", "ZIP Project"), icon: "doc.zipper",
                                value: "zip", width: half)
                 }
             }
@@ -437,7 +471,7 @@ struct ContentView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Mode \(title)")
+        .accessibilityLabel(t("Mode \(title)", "\(title) mode"))
         .accessibilityAddTraits(mode == value ? [.isSelected] : [])
     }
 
@@ -479,19 +513,19 @@ struct ContentView: View {
     private var statsStrip: some View {
         HStack(spacing: 8) {
             if mode == "zip", let cfg = projectEngine.config {
-                statTile(label: "resolusi", value: "\(cfg.width)×\(cfg.height)", icon: "rectangle.dashed")
+                statTile(label: t("resolusi", "resolution"), value: "\(cfg.width)×\(cfg.height)", icon: "rectangle.dashed")
                 statTile(label: "fps", value: "\(cfg.fps)", icon: "gauge.with.dots.needle.33percent")
-                statTile(label: "frame", value: "\(cfg.durationInFrames)", icon: "film.stack")
-                statTile(label: "durasi", value: String(format: "%.1f dtk", cfg.durationSeconds), icon: "timer")
+                statTile(label: t("frame", "frames"), value: "\(cfg.durationInFrames)", icon: "film.stack")
+                statTile(label: t("durasi", "duration"), value: String(format: t("%.1f dtk", "%.1f s"), cfg.durationSeconds), icon: "timer")
             } else if mode == "zip" {
                 statTile(label: "zip", value: "\(folderZips.count)", icon: "doc.zipper")
                 statTile(label: "folder", value: "Code2Video", icon: "folder")
-                statTile(label: "status", value: isLoadingProject ? "memuat" : "siap", icon: "circle.dotted")
+                statTile(label: "status", value: isLoadingProject ? t("memuat", "loading") : t("siap", "ready"), icon: "circle.dotted")
             } else {
-                statTile(label: "resolusi", value: "\(resolution.width)×\(resolution.height)", icon: "rectangle.dashed")
+                statTile(label: t("resolusi", "resolution"), value: "\(resolution.width)×\(resolution.height)", icon: "rectangle.dashed")
                 statTile(label: "fps", value: "\(fps)", icon: "gauge.with.dots.needle.33percent")
-                statTile(label: "frame", value: "\(Int(duration) * fps)", icon: "film.stack")
-                statTile(label: "durasi", value: "\(Int(duration)) dtk", icon: "timer")
+                statTile(label: t("frame", "frames"), value: "\(Int(duration) * fps)", icon: "film.stack")
+                statTile(label: t("durasi", "duration"), value: "\(Int(duration)) \(t("dtk", "s"))", icon: "timer")
             }
         }
     }
@@ -561,7 +595,7 @@ struct ContentView: View {
         VStack(spacing: 10) {
             if mode == "zip" {
                 if projectEngine.isRendering {
-                    renderProgress(status: projectEngine.statusText,
+                    renderProgress(status: L10n.mapStatus(projectEngine.statusText, lang: lang),
                                    progress: projectEngine.progress) {
                         projectEngine.cancel()
                     }
@@ -569,13 +603,13 @@ struct ContentView: View {
                     Button { startProjectRender() } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "play.fill").font(.footnote)
-                            Text("Render jadi video")
+                            Text(t("Render jadi video", "Render to video"))
                         }
                         .primaryButton()
                     }
                     .buttonStyle(.plain)
                 } else {
-                    Text(isLoadingProject ? "Memuat proyek…" : "Pilih proyek ZIP dulu")
+                    Text(isLoadingProject ? t("Memuat proyek…", "Loading project…") : t("Pilih proyek ZIP dulu", "Pick a ZIP project first"))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(Theme.muted)
                         .frame(maxWidth: .infinity)
@@ -583,7 +617,7 @@ struct ContentView: View {
                         .glassPanel(radius: 16)
                 }
             } else if engine.isRendering {
-                renderProgress(status: engine.statusText,
+                renderProgress(status: L10n.mapStatus(engine.statusText, lang: lang),
                                progress: engine.progress) {
                     engine.cancel()
                 }
@@ -591,7 +625,7 @@ struct ContentView: View {
                 Button { startRender() } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "play.fill").font(.footnote)
-                        Text("Render jadi video")
+                        Text(t("Render jadi video", "Render to video"))
                     }
                     .primaryButton()
                 }
@@ -609,7 +643,7 @@ struct ContentView: View {
 
     private var examplePicker: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionLabel(title: "Contoh")
+            SectionLabel(title: t("Contoh", "Examples"))
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(Examples.all) { example in
@@ -619,7 +653,7 @@ struct ContentView: View {
                             previewToken += 1
                         }
                     }
-                    chip(title: "Kodeku", selected: selectedExample == "custom") {
+                    chip(title: t("Kodeku", "My code"), selected: selectedExample == "custom") {
                         selectedExample = "custom"
                     }
                 }
@@ -640,7 +674,7 @@ struct ContentView: View {
                 .overlay(Capsule().stroke(selected ? Theme.accent : Theme.hairline, lineWidth: 1))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Contoh \(title)")
+        .accessibilityLabel(t("Contoh \(title)", "Example \(title)"))
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
@@ -661,7 +695,7 @@ struct ContentView: View {
                         .clipShape(Circle())
                         .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
                 }
-                .accessibilityLabel("Muat ulang preview")
+                .accessibilityLabel(t("Muat ulang preview", "Reload preview"))
             }
             VStack(spacing: 10) {
                 timelineRuler(fraction: Double(previewFrame)
@@ -686,7 +720,7 @@ struct ContentView: View {
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(Theme.secondary)
                     Spacer()
-                    Text("\(timecode(frame: previewFrame, fps: fps)) · loop \(Int(duration)) dtk")
+                    Text("\(timecode(frame: previewFrame, fps: fps)) · loop \(Int(duration)) \(t("dtk", "s"))")
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(Theme.muted)
                 }
@@ -715,7 +749,7 @@ struct ContentView: View {
                         .foregroundStyle(Theme.secondary)
                         .padding(.leading, 6)
                     Spacer()
-                    Text("\(code.components(separatedBy: "\n").count) baris")
+                    Text("\(code.components(separatedBy: "\n").count) \(t("baris", "lines"))")
                         .font(.system(.caption2, design: .monospaced))
                         .foregroundStyle(Theme.muted)
                 }
@@ -753,7 +787,7 @@ struct ContentView: View {
             .background(.ultraThinMaterial)
             .clipShape(RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.hairline, lineWidth: 1))
-            Text("Pencet ikon muat ulang di stage setelah mengubah kode")
+            Text(t("Pencet ikon muat ulang di stage setelah mengubah kode", "Tap the reload icon on the stage after editing code"))
                 .font(.caption)
                 .foregroundStyle(Theme.muted)
         }
@@ -772,20 +806,26 @@ struct ContentView: View {
         }
     }
 
+    private func presetLabel(_ preset: ResolutionPreset) -> String {
+        preset.label
+            .replacingOccurrences(of: "Vertikal", with: t("Vertikal", "Vertical"))
+            .replacingOccurrences(of: "Kotak", with: t("Kotak", "Square"))
+    }
+
     private var settingsSection: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SectionLabel(title: "Pengaturan render")
+            SectionLabel(title: t("Pengaturan render", "Render settings"))
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    settingRow(icon: "timer", title: "Durasi")
+                    settingRow(icon: "timer", title: t("Durasi", "Duration"))
                     Spacer()
-                    Text("\(Int(duration)) dtk")
+                    Text("\(Int(duration)) \(t("dtk", "s"))")
                         .font(.system(.footnote, design: .monospaced).weight(.semibold))
                         .foregroundStyle(Theme.accent)
                 }
                 Slider(value: $duration, in: 1...60, step: 1)
-                    .accessibilityLabel("Durasi")
-                    .accessibilityValue("\(Int(duration)) detik")
+                    .accessibilityLabel(t("Durasi", "Duration"))
+                    .accessibilityValue(t("\(Int(duration)) detik", "\(Int(duration)) seconds"))
             }
             Rectangle().fill(Theme.hairline).frame(height: 1)
             HStack {
@@ -811,16 +851,16 @@ struct ContentView: View {
             }
             Rectangle().fill(Theme.hairline).frame(height: 1)
             HStack {
-                settingRow(icon: "rectangle.dashed", title: "Resolusi")
+                settingRow(icon: "rectangle.dashed", title: t("Resolusi", "Resolution"))
                 Spacer()
-                Picker("Resolusi", selection: $resolution) {
+                Picker(t("Resolusi", "Resolution"), selection: $resolution) {
                     ForEach(Self.presets) { preset in
-                        Text(preset.label).tag(preset)
+                        Text(presetLabel(preset)).tag(preset)
                     }
                 }
                 .pickerStyle(.menu)
             }
-            Text("\(Int(duration) * fps) frame · MP4 H.264 · tanpa audio")
+            Text(t("\(Int(duration) * fps) frame · MP4 H.264 · tanpa audio", "\(Int(duration) * fps) frames · MP4 H.264 · no audio"))
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(Theme.muted)
         }
@@ -832,8 +872,8 @@ struct ContentView: View {
     private var projectSection: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                SectionLabel(title: "Proyek Remotion")
-                Text("Pindahkan .zip ke Files > On My iPhone > Code2Video, lalu pencet namanya")
+                SectionLabel(title: t("Proyek Remotion", "Remotion project"))
+                Text(t("Pindahkan .zip ke Files > On My iPhone > Code2Video, lalu pencet namanya", "Move the .zip to Files > On My iPhone > Code2Video, then tap its name"))
                     .font(.footnote)
                     .foregroundStyle(Theme.muted)
                     .lineSpacing(3)
@@ -841,7 +881,7 @@ struct ContentView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Di folder Code2Video")
+                    Text(t("Di folder Code2Video", "In the Code2Video folder"))
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(Theme.secondary)
                     Spacer()
@@ -851,14 +891,14 @@ struct ContentView: View {
                             .foregroundStyle(Theme.secondary)
                             .frame(width: 44, height: 44)
                     }
-                    .accessibilityLabel("Muat ulang daftar ZIP")
+                    .accessibilityLabel(t("Muat ulang daftar ZIP", "Reload ZIP list"))
                 }
                 if folderZips.isEmpty {
                     VStack(spacing: 10) {
                         EmptyFolderArt()
-                        Text("Belum ada .zip di folder Code2Video")
+                        Text(t("Belum ada .zip di folder Code2Video", "No .zip in the Code2Video folder yet"))
                             .font(.subheadline.weight(.medium))
-                        Text("1. Buka Files > On My iPhone > Code2Video\n2. Pindahkan file .zip proyek ke folder itu\n3. Kembali ke sini, pencet muat ulang")
+                        Text(t("1. Buka Files > On My iPhone > Code2Video\n2. Pindahkan file .zip proyek ke folder itu\n3. Kembali ke sini, pencet muat ulang", "1. Open Files > On My iPhone > Code2Video\n2. Move your project .zip into that folder\n3. Come back here and tap reload"))
                             .font(.footnote)
                             .foregroundStyle(Theme.secondary)
                             .lineSpacing(4)
@@ -921,14 +961,14 @@ struct ContentView: View {
                         .buttonStyle(.plain)
                         .disabled(isLoadingProject || projectEngine.isRendering)
                         .opacity(isLoadingProject || projectEngine.isRendering ? 0.5 : 1)
-                        .accessibilityLabel("Proyek \(url.lastPathComponent), \(fileSizeText(url))")
+                        .accessibilityLabel(t("Proyek \(url.lastPathComponent), \(fileSizeText(url))", "Project \(url.lastPathComponent), \(fileSizeText(url))"))
                         .accessibilityAddTraits(selected ? [.isSelected] : [])
                     }
                 }
                 if isLoadingProject {
                     HStack(spacing: 8) {
                         ProgressView().tint(Theme.accent)
-                        Text("Memuat proyek…")
+                        Text(t("Memuat proyek…", "Loading project…"))
                             .font(.footnote)
                             .foregroundStyle(Theme.secondary)
                     }
@@ -941,7 +981,7 @@ struct ContentView: View {
                         Image(systemName: "folder")
                             .font(.subheadline)
                             .foregroundStyle(Theme.secondary)
-                        Text("Pilih lewat Files")
+                        Text(t("Pilih lewat Files", "Pick via Files"))
                     }
                     .secondaryButton()
                 }
@@ -960,7 +1000,7 @@ struct ContentView: View {
                         .frame(width: 40, height: 40)
                         .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(projectName ?? "Proyek")
+                            Text(projectName ?? t("Proyek", "Project"))
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
                             Text("\(cfg.id) · \(cfg.width)×\(cfg.height) · \(cfg.fps) fps")
@@ -974,7 +1014,7 @@ struct ContentView: View {
                                 .foregroundStyle(Theme.accent)
                                 .lineLimit(1)
                         } else {
-                            Label("tanpa audio", systemImage: "speaker.slash")
+                            Label(t("tanpa audio", "no audio"), systemImage: "speaker.slash")
                                 .font(.system(.caption2, design: .monospaced))
                                 .foregroundStyle(Theme.muted)
                         }
@@ -984,10 +1024,10 @@ struct ContentView: View {
                             Image(systemName: "clock.badge.exclamationmark")
                                 .foregroundStyle(Theme.warning)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Render panjang, perkiraan \(max(1, cfg.durationInFrames / 60))–\(max(2, cfg.durationInFrames / 20)) menit")
+                                Text(t("Render panjang, perkiraan \(max(1, cfg.durationInFrames / 60))–\(max(2, cfg.durationInFrames / 20)) menit", "Long render, roughly \(max(1, cfg.durationInFrames / 60))–\(max(2, cfg.durationInFrames / 20)) minutes"))
                                     .font(.footnote.weight(.medium))
                                     .foregroundStyle(Theme.warning)
-                                Text("Layar jangan dikunci. Bisa dibatalkan kapan saja")
+                                Text(t("Layar jangan dikunci. Bisa dibatalkan kapan saja", "Keep the screen unlocked. You can cancel anytime"))
                                     .font(.caption)
                                     .foregroundStyle(Theme.muted)
                             }
@@ -1030,8 +1070,8 @@ struct ContentView: View {
                                        in: 0...Double(max(cfg.durationInFrames - 1, 1)), step: 1)
                                     .disabled(projectEngine.isRendering)
                                     .opacity(projectEngine.isRendering ? 0.4 : 1)
-                                    .accessibilityLabel("Frame preview")
-                                    .accessibilityValue("Frame \(Int(scrubFrame)) dari \(cfg.durationInFrames)")
+                                    .accessibilityLabel(t("Frame preview", "Preview frame"))
+                                    .accessibilityValue(t("Frame \(Int(scrubFrame)) dari \(cfg.durationInFrames)", "Frame \(Int(scrubFrame)) of \(cfg.durationInFrames)"))
                                     .onChange(of: scrubFrame) { _, v in
                                         guard !projectEngine.isRendering else { return }
                                         Task { try? await projectEngine.preview(frame: Int(v)) }
@@ -1045,7 +1085,7 @@ struct ContentView: View {
                                     .font(.system(.caption2, design: .monospaced))
                                     .foregroundStyle(Theme.secondary)
                                 Spacer()
-                                Text("total \(timecode(frame: cfg.durationInFrames, fps: cfg.fps))")
+                                Text(t("total \(timecode(frame: cfg.durationInFrames, fps: cfg.fps))", "total \(timecode(frame: cfg.durationInFrames, fps: cfg.fps))"))
                                     .font(.system(.caption2, design: .monospaced))
                                     .foregroundStyle(Theme.muted)
                             }
@@ -1062,7 +1102,7 @@ struct ContentView: View {
                 }
 
                 if let warning = projectEngine.audioWarning {
-                    Text(warning)
+                    Text(L10n.mapStatus(warning, lang: lang))
                         .font(.caption)
                         .foregroundStyle(Theme.warning)
                 }
@@ -1081,7 +1121,7 @@ struct ContentView: View {
                     .font(.system(.title, design: .monospaced).weight(.semibold))
                     .foregroundStyle(Theme.accent)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Merender")
+                    Text(t("Merender", "Rendering"))
                         .font(.subheadline.weight(.medium))
                     Text(status)
                         .font(.system(.caption, design: .monospaced))
@@ -1103,13 +1143,13 @@ struct ContentView: View {
             }
             .frame(height: 10)
             .accessibilityElement()
-            .accessibilityLabel("Kemajuan render")
-            .accessibilityValue("\(Int(progress * 100)) persen")
+            .accessibilityLabel(t("Kemajuan render", "Render progress"))
+            .accessibilityValue(t("\(Int(progress * 100)) persen", "\(Int(progress * 100)) percent"))
             TimelineTicks()
             Button(role: .destructive, action: cancel) {
                 HStack(spacing: 8) {
                     Image(systemName: "xmark.circle.fill")
-                    Text("Batalkan render")
+                    Text(t("Batalkan render", "Cancel render"))
                 }
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(Theme.danger)
@@ -1180,7 +1220,7 @@ struct ContentView: View {
 
     private func resultSection(url: URL) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(title: "Hasil")
+            SectionLabel(title: t("Hasil", "Result"))
             stageBox(aspect: resultAspect) {
                 VideoPlayer(player: AVPlayer(url: url))
             } chip: {
@@ -1194,14 +1234,14 @@ struct ContentView: View {
                 Button {
                     saveToPhotos(url: url)
                 } label: {
-                    Text("Simpan ke Foto").primaryButton()
+                    Text(t("Simpan ke Foto", "Save to Photos")).primaryButton()
                 }
                 .buttonStyle(.plain)
 
                 Button {
                     showShare = true
                 } label: {
-                    Text("Bagikan").secondaryButton()
+                    Text(t("Bagikan", "Share")).secondaryButton()
                 }
                 .buttonStyle(.plain)
             }
@@ -1210,14 +1250,20 @@ struct ContentView: View {
 
     private var helpSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionLabel(title: "Cara menulis kode")
-            Text("""
+            SectionLabel(title: t("Cara menulis kode", "How to write code"))
+            Text(t("""
             • Dokumen HTML lengkap dengan <canvas id="c"></canvas>
             • Definisikan renderFrame(t, frame, fps), t dalam detik
             • Gambar hanya dari t, tanpa Math.random() tanpa seed atau Date.now()
             • Ukuran canvas diatur app, baca c.width dan c.height
             • Mode kode tanpa audio, tambahkan di editor lain
-            """)
+            """, """
+            • A complete HTML document with <canvas id="c"></canvas>
+            • Define renderFrame(t, frame, fps), t in seconds
+            • Draw only from t, no unseeded Math.random() or Date.now()
+            • The app sets the canvas size, read c.width and c.height
+            • Code mode has no audio, add it in another editor
+            """))
             .font(.footnote)
             .foregroundStyle(Theme.secondary)
             .lineSpacing(4)
@@ -1251,7 +1297,7 @@ struct ContentView: View {
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
             DispatchQueue.main.async {
                 guard status == .authorized || status == .limited else {
-                    saveMessage = "Izin Foto ditolak. Aktifkan di Pengaturan > Privasi > Foto > Code2Video."
+                    saveMessage = t("Izin Foto ditolak. Aktifkan di Pengaturan > Privasi > Foto > Code2Video.", "Photos permission denied. Enable it in Settings > Privacy > Photos > Code2Video.")
                     return
                 }
                 PHPhotoLibrary.shared().performChanges {
@@ -1259,9 +1305,9 @@ struct ContentView: View {
                 } completionHandler: { success, error in
                     DispatchQueue.main.async {
                         if success {
-                            saveMessage = "Video tersimpan ke Foto."
+                            saveMessage = t("Video tersimpan ke Foto.", "Video saved to Photos.")
                         } else {
-                            saveMessage = "Gagal menyimpan: \(error?.localizedDescription ?? "error tidak diketahui")"
+                            saveMessage = t("Gagal menyimpan: \(error?.localizedDescription ?? "error tidak diketahui")", "Save failed: \(error?.localizedDescription ?? "unknown error")")
                         }
                     }
                 }
