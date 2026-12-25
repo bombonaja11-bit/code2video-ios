@@ -14,7 +14,7 @@ import java.util.zip.Inflater
 data class ImportedProject(
     val name: String,
     val bundleJS: String,
-    /** File audio `public/*` hasil ekstrak di cache, atau null. */
+    /** File audio `public/` hasil ekstrak di cache, atau null. */
     val audioFile: File?,
     val audioName: String?,
     /** Gambar `public/` sebagai data URI, kunci nama file + path relatif. */
