@@ -194,3 +194,12 @@ while the ZIP parser, bundler, and render decisions live in Rust.
 
 [MIT](LICENSE) © 2026 xel. Vendored three.js is under its own MIT
 license (`Code2Video/Vendor/LICENSE-three.txt`).
+
+---
+
+Code2Video is an open-source code-to-video renderer for iOS: drop a
+Remotion project ZIP into the app folder and render it to MP4 entirely
+on your iPhone — no Mac, no server. Built with a Rust core (ZIP parser
+and bundler) and a SwiftUI shell, it supports three.js scenes, audio
+muxing, and a Liquid Glass interface in Indonesian and English. The
+unsigned IPA can be sideloaded with AltStore or SideStore on iOS 17+.

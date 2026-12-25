@@ -189,3 +189,12 @@ render ada di Rust.
 
 [MIT](LICENSE) © 2026 xel. three.js ter-vendor di bawah lisensi MIT-nya
 sendiri (`Code2Video/Vendor/LICENSE-three.txt`).
+
+---
+
+Code2Video adalah renderer code-to-video open-source untuk iOS: taruh
+ZIP proyek Remotion di folder app dan render jadi MP4 langsung di
+iPhone — tanpa Mac, tanpa server. Dibangun dengan inti Rust (parser
+ZIP dan bundler) dan shell SwiftUI, mendukung adegan three.js, mux
+audio, dan antarmuka Liquid Glass bahasa Indonesia dan Inggris. IPA
+unsigned-nya bisa di-sideload pakai AltStore atau SideStore di iOS 17+.
