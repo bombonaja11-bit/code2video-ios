@@ -6,8 +6,9 @@
 
 **Render proyek Remotion dan kode jadi MP4, langsung di iPhone kamu.**
 
-[![Versi 0.1.3 beta](https://img.shields.io/badge/version-0.1.3_beta-d9a441)](https://github.com/xexel-dev/code2video-ios/releases)
+[![Versi 0.1.3 beta](https://img.shields.io/badge/version-0.1.3_beta-d9a441)](https://github.com/xexel-dev/code2video/releases)
 [![iOS 17+](https://img.shields.io/badge/iOS-17%2B-000000?logo=apple&logoColor=white)](#install)
+[![Android 8+](https://img.shields.io/badge/Android-8%2B-3DDC84?logo=android&logoColor=white)](#android)
 [![Lisensi MIT](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
 [![Saluran WhatsApp](https://img.shields.io/badge/WhatsApp_Channel-25D366?logo=whatsapp&logoColor=white)](https://whatsapp.com/channel/0029VbA4zrMDzgT30VB1mp1J)
 
@@ -198,3 +199,25 @@ iPhone — tanpa Mac, tanpa server. Dibangun dengan inti Rust (parser
 ZIP dan bundler) dan shell SwiftUI, mendukung adegan three.js, mux
 audio, dan antarmuka Liquid Glass bahasa Indonesia dan Inggris. IPA
 unsigned-nya bisa di-sideload pakai AltStore atau SideStore di iOS 17+.
+
+
+## Android
+
+Code2Video juga jalan di Android (8.0+, arm64). Inti Rust yang sama lewat
+JNI, shell Kotlin + Jetpack Compose dengan tampilan Liquid Glass yang sama,
+pilihan bahasa Indonesia/Inggris, dan credit di dalam app.
+
+- **Install:** unduh `Code2Video-0.1.3-beta.apk` dari
+  [release terbaru](https://github.com/xexel-dev/code2video/releases) lalu
+  sideload (izinkan install dari browser/app file). APK-nya debug-signed,
+  jadi Android mungkin memperingatkan developer tidak dikenal.
+- **Pakai:** tap **Pilih ZIP proyek Remotion**, pilih ZIP proyek lewat file
+  picker sistem, scrub preview-nya, lalu **Render jadi video**. Mode Kode
+  dengan contoh bawaan sama seperti di iOS. MP4 hasil bisa dibagikan/
+  disimpan dari tombol hasil.
+- **Build:** `android/` proyek Gradle standar; CI
+  (`.github/workflows/android.yml`) membangun inti Rust pakai cargo-ndk
+  (arm64-v8a + x86_64) dan menjalankan `assembleDebug` tiap push.
+- **Catatan:** render panjang bisa ber-menit-menit dan HP panas; frame
+  WebGL/three.js tergantung WebView perangkat. Batasan sama seperti iOS:
+  `visualizeAudio` stub, komposisi pertama saja.

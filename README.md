@@ -6,8 +6,9 @@
 
 **Render Remotion projects and code to MP4, entirely on your iPhone.**
 
-[![Version 0.1.3 beta](https://img.shields.io/badge/version-0.1.3_beta-d9a441)](https://github.com/xexel-dev/code2video-ios/releases)
+[![Version 0.1.3 beta](https://img.shields.io/badge/version-0.1.3_beta-d9a441)](https://github.com/xexel-dev/code2video/releases)
 [![iOS 17+](https://img.shields.io/badge/iOS-17%2B-000000?logo=apple&logoColor=white)](#install)
+[![Android 8+](https://img.shields.io/badge/Android-8%2B-3DDC84?logo=android&logoColor=white)](#android)
 [![MIT License](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
 [![WhatsApp Channel](https://img.shields.io/badge/WhatsApp_Channel-25D366?logo=whatsapp&logoColor=white)](https://whatsapp.com/channel/0029VbA4zrMDzgT30VB1mp1J)
 
@@ -203,3 +204,25 @@ on your iPhone — no Mac, no server. Built with a Rust core (ZIP parser
 and bundler) and a SwiftUI shell, it supports three.js scenes, audio
 muxing, and a Liquid Glass interface in Indonesian and English. The
 unsigned IPA can be sideloaded with AltStore or SideStore on iOS 17+.
+
+
+## Android
+
+Code2Video also runs on Android (8.0+, arm64). Same Rust core via JNI,
+Kotlin + Jetpack Compose shell with the same Liquid Glass look, Indonesian/
+English toggle, and in-app credit.
+
+- **Install:** download `Code2Video-0.1.3-beta.apk` from the
+  [latest release](https://github.com/xexel-dev/code2video/releases) and
+  sideload it (allow installs from your browser/files app). The APK is
+  debug-signed, so Android may warn about an unknown developer.
+- **Use:** tap **Pick Remotion project ZIP**, choose the project ZIP with the
+  system file picker, scrub the preview, then **Render to video**. Code mode
+  with the built-in examples works the same as on iOS. Finished MP4s can be
+  shared/saved from the result button.
+- **Build:** `android/` is a standard Gradle project; CI
+  (`.github/workflows/android.yml`) builds the Rust core with cargo-ndk
+  (arm64-v8a + x86_64) and runs `assembleDebug` on every push.
+- **Notes:** long renders take minutes and heat the phone; WebGL/three.js
+  frames depend on the device WebView. Same limitations as iOS:
+  `visualizeAudio` stub, first composition only.
