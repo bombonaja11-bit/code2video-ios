@@ -17,7 +17,7 @@ object ShellHtml {
 
     /**
      * Bangun HTML lengkap: meta viewport, `#root`, `window.__assets`,
-     * vendor three.js (hanya bila bundle berpenanda `/*c2v-three* /`
+     * vendor three.js (hanya bila bundle berpenanda `c2v-three`
      * dari bundler Rust), lalu bundle dalam try/catch yang menyimpan
      * kegagalan ke `window.__bundleError`.
      *

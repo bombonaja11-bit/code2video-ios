@@ -11,7 +11,7 @@ import java.nio.ByteBuffer
 import java.util.ArrayDeque
 
 /**
- * Tahap 2 render proyek: gabungkan audio `public/*` ke video silent.
+ * Tahap 2 render proyek: gabungkan audio `public/` ke video silent.
  * Cerminan `muxAudio` di iOS (ProjectRenderer.swift):
  * track video disalin terkompresi apa adanya (tanpa re-encode),
  * audio di-decode PCM 16-bit lalu encode AAC-LC 160 kbps,
