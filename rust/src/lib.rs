@@ -196,7 +196,7 @@ if(!c)return 'ERR:no-canvas';\
 if(typeof renderFrame!=='function')return 'ERR:no-renderFrame';\
 if(c.width!=={width}||c.height!=={height}){{c.width={width};c.height={height};}}\
 try{{renderFrame({t:.6},{frame},{fps});}}\
-catch(e){{return 'ERR:js:'+(e&&e.message?e.message:String(e));}}\
+catch(e){{return 'ERR:js:'+(e&&e.stack?String(e.stack).split('\\n').slice(0,4).join(' | '):String(e));}}\
 return c.toDataURL('image/png');\
 }})()"
     );
@@ -275,7 +275,7 @@ pub extern "C" fn c2v_project_capture_js(frame: c_uint) -> *const c_char {
 pub extern "C" fn c2v_project_preview_js(frame: c_uint) -> *const c_char {
     store(
         &PROJECT_JS,
-        format!("(function(){{try{{window.__setFrame({frame});return 'OK';}}catch(e){{return 'ERR:js:'+(e&&e.message||e);}}}})()"),
+        format!("(function(){{try{{if(window.__bundleError)return 'ERR:js:'+window.__bundleError;window.__setFrame({frame});return 'OK';}}catch(e){{return 'ERR:js:'+__errText(e);}}}})()"),
     )
 }
 
