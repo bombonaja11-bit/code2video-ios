@@ -1,0 +1,22 @@
+[package]
+name = "code2video-core"
+version = "1.0.0"
+edition = "2021"
+description = "Core logic Code2Video: contoh bawaan, rencana render, dan builder JS capture. Di-link ke app iOS via C FFI."
+license = "MIT"
+
+[lib]
+name = "code2video_core"
+# staticlib untuk di-link ke app iOS (aarch64-apple-ios),
+# rlib supaya `cargo test` di host tetap jalan.
+crate-type = ["staticlib", "rlib"]
+
+# Sengaja TANPA dependency eksternal: build di Codemagic tidak perlu
+# network/vendoring, dan permukaan FFI tetap kecil serta stabil.
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
