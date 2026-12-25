@@ -64,7 +64,7 @@ function makeEl(tag) {
     },
     setAttribute(k, v) { this[k] = v; },
     getContext() { return makeCtx(); },
-    toDataURL() { return 'data:image/png;base64,STUB'; },
+    toDataURL(type) { return `data:${type || 'image/png'};base64,${'A'.repeat(200)}`; },
   };
   return el;
 }
@@ -72,7 +72,7 @@ const rootEl = makeEl('div'); rootEl.id = 'root';
 let canvasEl = null;
 const documentStub = {
   createElement(tag) { return makeEl(tag); },
-  createTextNode(t) { return { nodeType: 3, text: t }; },
+  createTextNode(t) { return { nodeType: 3, text: t, textContent: t }; },
   getElementById(id) {
     if (id === 'root') return rootEl;
     if (id === 'c2v-canvas') return canvasEl;
@@ -84,9 +84,11 @@ const documentStub = {
 const origCreate = documentStub.createElement;
 documentStub.createElement = (tag) => {
   const el = origCreate(tag);
-  if (tag === 'canvas') canvasEl = el;
+  Object.defineProperty(el, 'childNodes', { get() { return this.children; } });
+  if (tag === 'canvas' && !canvasEl) canvasEl = el;
   return el;
 };
+Object.defineProperty(rootEl, 'childNodes', { get() { return this.children; } });
 class Path2DStub { constructor() { drawCalls++; } }
 const sandbox = {
   console, document: documentStub, Path2D: Path2DStub,
@@ -109,7 +111,7 @@ assert(cfg.durationInFrames === 3255, `durationInFrames 3255 (dapat ${cfg.durati
 for (const frame of [0, 900, 3000, cfg.durationInFrames - 1]) {
   drawCalls = 0;
   const out = sandbox.window.__capture(frame);
-  assert(out.startsWith('data:image/png'), `frame ${frame} capture: ${out.slice(0, 80)}`);
+  assert(out.startsWith('data:image/jpeg'), `frame ${frame} capture: ${out.slice(0, 80)}`);
   assert(drawCalls > 100, `frame ${frame} drawCalls ${drawCalls} terlalu sedikit`);
   console.log(`frame ${frame}: OK, ${drawCalls} draw call, audio=${sandbox.window.__audioSrc}`);
 }
