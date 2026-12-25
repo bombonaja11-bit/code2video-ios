@@ -264,7 +264,7 @@ pub extern "C" fn c2v_project_config_js() -> *const c_char {
     store(&PROJECT_JS, "window.__getConfig()".into())
 }
 
-/// JS capture satu frame proyek: dataURL PNG atau "ERR:...".
+/// JS capture satu frame proyek: dataURL JPEG (composite) atau "ERR:...".
 #[no_mangle]
 pub extern "C" fn c2v_project_capture_js(frame: c_uint) -> *const c_char {
     store(&PROJECT_JS, format!("window.__capture({frame})"))

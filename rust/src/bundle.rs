@@ -3,8 +3,10 @@
 //! Manifest masuk sebagai JSON {"path":"isi teks",...}. Modul lokal
 //! di-resolve rekursif dari src/index.ts(x); 'remotion'/'react' diganti
 //! shim runtime di bawah; JSON di-inline. TS ringan di-strip dan JSX
-//! diubah jadi panggilan h(). Proyek three.js ditolak dengan ERR jelas
-//! (WebGL tidak didukung jalur capture canvas 2D ini).
+//! diubah jadi panggilan __h() (nama h bisa ditimpa variabel proyek). Proyek three.js/@react-three/fiber/
+//! @remotion/three didukung lewat vendor three 0.169.0 di app
+//! (penanda /*c2v-three*/ di awal bundle); overlay DOM di-composite
+//! manual dan capture JPEG supaya transfer dari WKWebView kecil.
 
 use std::collections::HashMap;
 
@@ -20,12 +22,15 @@ window.__audioSrc=null;window.__hooks=[];window.__hookIdx=0;window.__effects=[];
 window.__seqStack=[];
 function __hook(init){var i=window.__hookIdx++;if(!(i in window.__hooks))window.__hooks[i]=init();return window.__hooks[i];}
 var React={
-  createElement:function(t,p){return h(t,p,[].slice.call(arguments,2));},
+  createElement:function(t,p){return __h(t,p,[].slice.call(arguments,2));},
   Fragment:'__fragment',
   useRef:function(init){return __hook(function(){return{current:init===undefined?null:init};});},
   useState:function(init){var s=__hook(function(){return{v:typeof init==='function'?init():init};});
     return [s.v,function(nv){s.v=typeof nv==='function'?nv(s.v):nv;}];},
-  useMemo:function(fn){return fn();},
+  useMemo:function(fn,deps){var src=String(fn);var slot=__hook(function(){return{};});
+    if(slot.src===src&&slot.deps&&deps&&slot.deps.length===deps.length&&
+       slot.deps.every(function(d,i){return d===deps[i];}))return slot.val;
+    slot.src=src;slot.deps=deps?deps.slice():null;slot.val=fn();return slot.val;},
   useCallback:function(fn){return fn;},
   useEffect:function(fn){window.__effects.push(fn);},
   useLayoutEffect:function(fn){window.__effects.push(fn);},
@@ -39,12 +44,14 @@ React.default=React;
 function __applyStyle(el,style){if(!style)return;for(var k in style){var v=style[k];
   if(typeof v==='number'&&!/opacity|zIndex|fontWeight|flex|order|lineHeight/.test(k))v=v+'px';
   el.style[k]=v;}}
-function h(tag,props,children){
+function __h(tag,props,children){
   props=props||{};
   var kids=[];
   (function flat(c){if(c===null||c===undefined||c===false||c===true)return;
     if(Array.isArray(c)){c.forEach(flat);}else kids.push(c);})(children);
   if(tag==='__fragment')return kids;
+  if(typeof tag==='string'&&typeof __isThreeTag==='function'&&__isThreeTag(tag))
+    return __threeElement(tag,props,kids);
   if(typeof tag==='function'){
     var p={};for(var k in props)p[k]=props[k];
     p.children=kids.length===1?kids[0]:kids;
@@ -130,7 +137,7 @@ var Remotion={
     var style={position:'absolute',top:0,left:0,right:0,bottom:0,width:'100%',height:'100%'};
     if(props.style)for(var s in props.style)style[s]=props.style[s];
     p.style=style;
-    return h('div',p,[props.children]);
+    return __h('div',p,[props.children]);
   },
   Sequence:function(props){
     var from=props.from||0;
@@ -146,8 +153,8 @@ var Remotion={
   },
   Audio:function(props){if(props.src)window.__audioSrc=props.src;return null;},
   Video:function(props){if(props.src)window.__audioSrc=props.src;return null;},
-  Img:function(props){return h('img',props,[]);},
-  IFrame:function(props){return h('iframe',props,[]);},
+  Img:function(props){return __h('img',props,[]);},
+  IFrame:function(props){return __h('iframe',props,[]);},
   staticFile:function(p){return p;},
   useCurrentFrame:function(){return window.__frame-__seqOffset();},
   useVideoConfig:function(){return window.__config||{width:1080,height:1920,fps:30,durationInFrames:1,id:'Episode'};},
@@ -175,6 +182,19 @@ function __require(id){
   if(id==='remotion')return Remotion;
   if(id==='react')return React;
   if(id==='react-dom'||id==='react-dom/client')return{createRoot:function(){return{render:function(){}};},render:function(){}};
+  if(id==='three'){
+    if(!window.__THREE)throw new Error('three.js vendor belum dimuat di app');
+    return window.__THREE;
+  }
+  if(id.indexOf('three/examples/')===0||id.indexOf('three/addons/')===0){
+    var name=id.split('/').pop().replace(/\.js$/,'');
+    var ex=window.__THREE_EXAMPLES&&window.__THREE_EXAMPLES[name];
+    if(!ex)throw new Error('Modul three examples \''+name+'\' belum dibundle di app (tersedia: RoomEnvironment, RoundedBoxGeometry, Reflector)');
+    var mod={};mod[name]=ex;mod.default=ex;return mod;
+  }
+  if(id==='@react-three/fiber')return Fiber;
+  if(id==='@remotion/three')return RemotionThree;
+  if(id==='@remotion/media-utils')return MediaUtils;
   if(__cache[id])return __cache[id].exports;
   var fn=__modules[id];
   if(!fn)throw new Error('Modul tidak ditemukan: '+id);
@@ -183,6 +203,440 @@ function __require(id){
   fn(module,module.exports,__require);
   return module.exports;
 }
+// ---------------------------------------------------------------------
+// three.js / R3F minimal + composite overlay DOM + capture JPEG.
+// Vendor three dimuat Swift sebelum bundle bila ada penanda c2v-three:
+// window.__THREE (namespace three 0.169.0) + window.__THREE_EXAMPLES.
+// ---------------------------------------------------------------------
+window.__threeCtx=null;window.__frameCallbacks=[];window.__compCanvas=null;
+function __ensureThree(){
+  if(window.__threeCtx)return window.__threeCtx;
+  var T=window.__THREE;
+  if(!T)throw new Error('three.js vendor belum dimuat di app (Code2Video/Vendor/three-vendor.js)');
+  var cfg=window.__config||{width:1080,height:1920,fps:30};
+  var canvas=document.createElement('canvas');
+  canvas.id='c2v-three-canvas';
+  canvas.width=cfg.width;canvas.height=cfg.height;
+  canvas.style.width='100%';canvas.style.height='100%';canvas.style.display='block';
+  var gl=new T.WebGLRenderer({canvas:canvas,antialias:true,preserveDrawingBuffer:true,alpha:false});
+  gl.setPixelRatio(1);
+  gl.setSize(cfg.width,cfg.height,false);
+  gl.shadowMap.enabled=true;
+  gl.shadowMap.type=T.PCFSoftShadowMap;
+  gl.outputColorSpace=T.SRGBColorSpace;
+  gl.toneMapping=T.ACESFilmicToneMapping;
+  var scene=new T.Scene();
+  var camera=new T.PerspectiveCamera(36,cfg.width/cfg.height,0.1,1000);
+  camera.position.set(0,0,5);
+  // Env proyek membuat PMREM RoomEnvironment tiap render; cache hasil
+  // pertama per renderer supaya tidak generate ulang tiap frame.
+  if(T.PMREMGenerator&&!T.PMREMGenerator.prototype.__c2vCached){
+    var origFromScene=T.PMREMGenerator.prototype.fromScene;
+    T.PMREMGenerator.prototype.fromScene=function(){
+      if(window.__pmremCache)return{texture:window.__pmremCache};
+      var rt=origFromScene.apply(this,arguments);
+      window.__pmremCache=rt.texture;
+      return rt;
+    };
+    T.PMREMGenerator.prototype.__c2vCached=true;
+  }
+  window.__threeCtx={gl:gl,scene:scene,camera:camera,canvas:canvas,
+    size:{width:cfg.width,height:cfg.height},
+    viewport:{width:cfg.width,height:cfg.height,aspect:cfg.width/cfg.height}};
+  return window.__threeCtx;
+}
+function __disposeThree(obj){
+  if(!obj||obj.__c2vKeep)return;
+  if(obj.children)obj.children.slice().forEach(__disposeThree);
+  if(obj.geometry&&obj.geometry.dispose)obj.geometry.dispose();
+  var mats=Array.isArray(obj.material)?obj.material:(obj.material?[obj.material]:[]);
+  mats.forEach(function(m){if(m.dispose)m.dispose();});
+}
+function __applyThreeProp(obj,key,val){
+  if(val===undefined)return;
+  if(key==='position'||key==='rotation'||key==='scale'){
+    if(Array.isArray(val))obj[key].set.apply(obj[key],val);
+    else if(typeof val==='number'&&key==='scale')obj.scale.setScalar(val);
+    return;
+  }
+  if(key.indexOf('-')>0){
+    var parts=key.split('-'),target=obj;
+    for(var i=0;i<parts.length-1;i++){target=target[parts[i]];if(!target)return;}
+    var last=parts[parts.length-1];
+    if(Array.isArray(val)&&target[last]&&target[last].set)target[last].set.apply(target[last],val);
+    else target[last]=val;
+    return;
+  }
+  if(obj[key]&&obj[key].isColor){obj[key].set(val);return;}
+  obj[key]=val;
+}
+var __THREE_TAGS={mesh:1,group:1,primitive:1,sprite:1,points:1,line:1,lineSegments:1,
+  ambientLight:1,directionalLight:1,pointLight:1,spotLight:1,hemisphereLight:1,
+  rectAreaLight:1,fog:1,fogExp2:1,color:1,scene:1,perspectiveCamera:1,orthographicCamera:1};
+function __isThreeTag(tag){
+  return !!(__THREE_TAGS[tag]||/Geometry$/.test(tag)||/Material$/.test(tag));
+}
+function __threeElement(tag,props,kids){
+  var T=window.__THREE;
+  if(!T)throw new Error('three.js vendor belum dimuat di app');
+  var obj;
+  if(tag==='primitive'){
+    obj=props.object;
+    if(!obj)throw new Error('<primitive> tanpa prop object');
+    obj.__c2vKeep=true;
+  }else{
+    var name=tag.charAt(0).toUpperCase()+tag.slice(1);
+    var Ctor=T[name];
+    if(!Ctor)throw new Error('Elemen three <'+tag+'> ('+name+') tidak dikenal');
+    obj=props.args?new (Function.prototype.bind.apply(Ctor,[null].concat(props.args)))():new Ctor();
+  }
+  for(var key in props){
+    if(key==='args'||key==='attach'||key==='children'||key==='key'||key==='object')continue;
+    var val=props[key];
+    if(key==='ref'){if(typeof val==='function')val(obj);else if(val&&typeof val==='object')val.current=obj;continue;}
+    if(/^on[A-Z]/.test(key)&&key!=='onBeforeCompile')continue;
+    __applyThreeProp(obj,key,val);
+  }
+  kids.forEach(function(c){
+    if(!c||typeof c!=='object')return;
+    if(c.__c2vAttach){
+      var parts=c.__c2vAttach.split('-'),target=obj;
+      for(var i=0;i<parts.length-1;i++)target=target[parts[i]];
+      target[parts[parts.length-1]]=c;return;
+    }
+    if(c.isBufferGeometry){obj.geometry=c;return;}
+    if(c.isMaterial){obj.material=c;return;}
+    if(c.isObject3D){obj.add(c);return;}
+    if(c.isColor){obj.background=c;return;}
+    if(c.isFog){obj.fog=c;return;}
+  });
+  if(props.attach){
+    obj.__c2vAttach=props.attach;
+  }
+  return obj;
+}
+function __threeCanvas(props){
+  var ctx=__ensureThree();
+  var cfg=window.__config||{width:1080,height:1920};
+  var w=props.width||cfg.width,h=props.height||cfg.height;
+  if(ctx.canvas.width!==w||ctx.canvas.height!==h){
+    ctx.gl.setSize(w,h,false);
+    ctx.size={width:w,height:h};
+    ctx.viewport={width:w,height:h,aspect:w/h};
+  }
+  if(props.shadows!==undefined)ctx.gl.shadowMap.enabled=!!props.shadows;
+  if(props.camera&&props.camera.fov)ctx.camera.fov=props.camera.fov;
+  ctx.camera.aspect=w/h;
+  ctx.camera.updateProjectionMatrix();
+  if(props.style)__applyStyle(ctx.canvas,props.style);
+  // Buang scene graph frame sebelumnya (geometri/material), kecuali
+  // objek <primitive> yang dipakai ulang (mis. Reflector).
+  ctx.scene.children.slice().forEach(__disposeThree);
+  ctx.scene.children.length=0;
+  var kids=props.children===undefined?[]:(Array.isArray(props.children)?props.children:[props.children]);
+  (function add(c){
+    if(!c)return;
+    if(Array.isArray(c)){c.forEach(add);return;}
+    if(c.isObject3D)ctx.scene.add(c);
+    else if(c.isColor)ctx.scene.background=c;
+    else if(c.isFog)ctx.scene.fog=c;
+  })(kids);
+  if(typeof props.onCreated==='function')props.onCreated(__threeState());
+  return ctx.canvas;
+}
+function __threeState(){
+  var ctx=__ensureThree();
+  return{gl:ctx.gl,scene:ctx.scene,camera:ctx.camera,size:ctx.size,
+    viewport:ctx.viewport,canvas:ctx.canvas,
+    clock:{getElapsedTime:function(){return window.__frame/((window.__config||{}).fps||30);}}};
+}
+function __renderThree(){
+  if(!window.__threeCtx)return;
+  var ctx=window.__threeCtx;
+  var cbs=window.__frameCallbacks;window.__frameCallbacks=[];
+  var state=__threeState();
+  var delta=1/((window.__config||{}).fps||30);
+  cbs.forEach(function(cb){cb(state,delta);});
+  ctx.gl.render(ctx.scene,ctx.camera);
+}
+var Fiber={
+  Canvas:__threeCanvas,
+  useThree:function(sel){var s=__threeState();return typeof sel==='function'?sel(s):s;},
+  useFrame:function(cb){window.__frameCallbacks.push(cb);},
+  useLoader:function(){throw new Error('useLoader belum didukung di HP');},
+  extend:function(){},
+  createRoot:function(){return{render:function(){},unmount:function(){}};}
+};
+Fiber.default=Fiber;
+var RemotionThree={ThreeCanvas:__threeCanvas};
+RemotionThree.default=RemotionThree;
+var MediaUtils={
+  // Audio viz belum dianalisis di HP: kembalikan nol supaya proyek
+  // jalan (mis. gerak mulut dari volume audio jadi diam).
+  useAudioData:function(){return{numberOfChannels:1,sampleRate:44100,duration:0,
+    channelData:[typeof Float32Array!=='undefined'?new Float32Array(0):[]]};},
+  getAudioData:function(){return Promise.resolve(MediaUtils.useAudioData());},
+  visualizeAudio:function(opts){
+    var n=(opts&&opts.numberOfSamples)||16,out=[];
+    for(var i=0;i<n;i++)out.push(0);
+    return out;
+  },
+  visualizeAudioWaveform:function(opts){
+    var n=(opts&&opts.numberOfSamples)||16,out=[];
+    for(var i=0;i<n;i++)out.push(0);
+    return out;
+  }
+};
+MediaUtils.default=MediaUtils;
+
+// ---------------------------------------------------------------------
+// Composite overlay DOM di atas canvas (judul/subtitle/vignette/TAMAT).
+// Painter manual untuk subset style yang dipakai proyek: background
+// solid/gradient, teks absolut dengan font/color/textAlign/textShadow.
+// ---------------------------------------------------------------------
+function __styleOf(el,parent){
+  // Hanya properti teks yang diwarisi; layout/background/opacity TIDAK
+  // (kalau ikut, div subtitle mewarisi background AbsoluteFill dan
+  // menutupi scene).
+  var s={};
+  ['color','font','fontSize','fontWeight','fontFamily','lineHeight',
+   'textAlign','textShadow','letterSpacing'].forEach(function(k){
+    if(parent[k]!==undefined)s[k]=parent[k];
+  });
+  var st=el.style||{};
+  var keys=['position','top','bottom','left','right','width','height','background',
+    'backgroundColor','color','font','fontSize','fontWeight','fontFamily','lineHeight',
+    'textAlign','textShadow','opacity','letterSpacing','justifyContent','alignItems','display'];
+  keys.forEach(function(key){
+    var v=st[key];
+    if(v!==undefined&&v!==null&&v!=='')s[key]=v;
+  });
+  return s;
+}
+function __px(v,total){
+  if(v===undefined||v===null||v==='auto')return null;
+  if(typeof v==='number')return v;
+  v=String(v);
+  if(v.slice(-1)==='%')return parseFloat(v)/100*total;
+  var n=parseFloat(v);
+  return isNaN(n)?null:n;
+}
+function __boxOf(style,W,H,parentBox){
+  var box={x:parentBox.x,y:parentBox.y,w:parentBox.w,h:parentBox.h};
+  if(style.position==='absolute'||style.position==='fixed'){
+    var left=__px(style.left,W),right=__px(style.right,W);
+    var top=__px(style.top,H),bottom=__px(style.bottom,H);
+    var w=__px(style.width,W),h=__px(style.height,H);
+    if(left!==null)box.x=left;
+    if(w!==null)box.w=w;
+    else if(left!==null&&right!==null)box.w=W-left-right;
+    else if(right!==null){box.w=parentBox.w;box.x=W-right-box.w;}
+    if(top!==null)box.y=top;
+    if(h!==null)box.h=h;
+    else if(top!==null&&bottom!==null)box.h=H-top-bottom;
+    else box.h=null;
+    box.bottom=bottom;
+  }
+  return box;
+}
+function __fontOf(style){
+  var size=52,weight='400',family='Arial, sans-serif',lh=null;
+  if(style.font){
+    var m=String(style.font).match(/(?:(\d{3}|bold|normal)\s+)?(\d+(?:\.\d+)?)px(?:\/(\d+(?:\.\d+)?)(px)?)?\s+(.+)/);
+    if(m){weight=m[1]||weight;size=parseFloat(m[2]);
+      if(m[3])lh=m[4]?parseFloat(m[3]):parseFloat(m[3])*size;
+      family=m[5];}
+  }
+  if(style.fontSize)size=parseFloat(style.fontSize)||size;
+  if(style.fontWeight)weight=String(style.fontWeight);
+  if(style.fontFamily)family=style.fontFamily;
+  if(style.lineHeight){
+    var l=parseFloat(style.lineHeight);
+    if(!isNaN(l))lh=String(style.lineHeight).indexOf('px')>=0?l:l*size;
+  }
+  return{css:weight+' '+size+'px '+family,size:size,lineHeight:lh||size*1.25};
+}
+function __splitTop(str){
+  var out=[],depth=0,cur='';
+  for(var i=0;i<str.length;i++){
+    var c=str[i];
+    if(c==='(')depth++;
+    if(c===')')depth--;
+    if(c===','&&depth===0){out.push(cur.trim());cur='';}
+    else cur+=c;
+  }
+  if(cur.trim())out.push(cur.trim());
+  return out;
+}
+function __paintBackground(g,bg,box,W,H){
+  if(!bg||bg==='transparent'||bg==='none')return;
+  var h=box.h===null?H-box.y:box.h;
+  if(bg.indexOf('gradient(')>=0){
+    var inner=bg.slice(bg.indexOf('(')+1,bg.lastIndexOf(')'));
+    var parts=__splitTop(inner);
+    var stops=[];
+    parts.forEach(function(p){
+      var m=p.match(/^(.*?)\s+(\d+(?:\.\d+)?)%$/);
+      if(m&&(m[1].indexOf('rgb')===0||m[1].charAt(0)==='#'||m[1]==='transparent'))
+        stops.push({color:m[1]==='transparent'?'rgba(0,0,0,0)':m[1],at:parseFloat(m[2])/100});
+    });
+    if(!stops.length)return;
+    var grad;
+    if(bg.indexOf('radial-gradient')===0){
+      var cx=W/2,cy=H/2;
+      var at=parts[0]&&parts[0].match(/at\s+(\d+(?:\.\d+)?)%\s+(\d+(?:\.\d+)?)%/);
+      if(at){cx=parseFloat(at[1])/100*W;cy=parseFloat(at[2])/100*H;}
+      var r=Math.sqrt(Math.pow(Math.max(cx,W-cx),2)+Math.pow(Math.max(cy,H-cy),2));
+      grad=g.createRadialGradient(cx,cy,0,cx,cy,r);
+    }else{
+      grad=g.createLinearGradient(box.x,box.y,box.x,box.y+h);
+    }
+    stops.forEach(function(s){grad.addColorStop(Math.max(0,Math.min(1,s.at)),s.color);});
+    g.fillStyle=grad;
+  }else{
+    g.fillStyle=bg;
+  }
+  g.fillRect(box.x,box.y,box.w,h);
+}
+function __wrapText(g,text,maxW){
+  var words=String(text).split(/\s+/).filter(Boolean),lines=[],cur='';
+  words.forEach(function(w){
+    var trial=cur?cur+' '+w:w;
+    if(g.measureText(trial).width>maxW&&cur){lines.push(cur);cur=w;}
+    else cur=trial;
+  });
+  if(cur)lines.push(cur);
+  return lines.length?lines:[''];
+}
+// Kumpulkan paragraf teks: [{text,style}] ; <br> dan div anak = paragraf baru.
+function __textParagraphs(el,style){
+  var paras=[],cur=null;
+  function push(text,st){
+    if(!text)return;
+    if(!cur){cur={text:'',style:st};paras.push(cur);}
+    cur.text+=text;
+  }
+  (function walk(node,st){
+    var kids=node.childNodes||[];
+    for(var i=0;i<kids.length;i++){
+      var c=kids[i];
+      if(c.nodeType===3){push(c.textContent!==undefined?c.textContent:c.text,st);}
+      else if(c.nodeType===1){
+        var tag=(c.tagName||'').toLowerCase();
+        if(tag==='br'){cur=null;continue;}
+        if(tag==='canvas')continue;
+        var cs=__styleOf(c,st);
+        var before=cur;cur=null;
+        walk(c,cs);
+        cur=null;
+        if(before&&before.text.trim()){/* paragraf anak berdiri sendiri */}
+      }
+    }
+  })(el,style);
+  return paras.filter(function(p){return p.text.trim()!=='';});
+}
+function __paintText(g,el,style,box,W,H){
+  var paras=__textParagraphs(el,style);
+  if(!paras.length)return;
+  var blocks=paras.map(function(p){
+    var f=__fontOf(p.style);
+    g.font=f.css;
+    try{g.letterSpacing=p.style.letterSpacing||'0px';}catch(e){}
+    return{lines:__wrapText(g,p.text.trim(),box.w),font:f,style:p.style};
+  });
+  var totalH=0;
+  blocks.forEach(function(b){totalH+=b.lines.length*b.font.lineHeight;});
+  var y=box.y;
+  if(box.h!==null&&style.justifyContent==='center')y=box.y+(box.h-totalH)/2;
+  else if(box.bottom!==null&&box.bottom!==undefined&&box.h===null)y=H-box.bottom-totalH;
+  blocks.forEach(function(b){
+    g.font=b.font.css;
+    g.fillStyle=b.style.color||'#fff';
+    try{g.letterSpacing=b.style.letterSpacing||'0px';}catch(e){}
+    g.shadowColor='rgba(0,0,0,0)';g.shadowBlur=0;g.shadowOffsetX=0;g.shadowOffsetY=0;
+    if(b.style.textShadow){
+      var m=String(b.style.textShadow).match(/(-?\d+(?:\.\d+)?)px\s+(-?\d+(?:\.\d+)?)px\s+(\d+(?:\.\d+)?)px\s+([^,]+)/);
+      if(m){g.shadowOffsetX=parseFloat(m[1]);g.shadowOffsetY=parseFloat(m[2]);
+        g.shadowBlur=parseFloat(m[3]);g.shadowColor=m[4].trim();}
+    }
+    var align=b.style.textAlign||'left';
+    g.textAlign=align;
+    g.textBaseline='top';
+    var x=align==='center'?box.x+box.w/2:(align==='right'?box.x+box.w:box.x);
+    b.lines.forEach(function(line){
+      g.fillText(line,x,y);
+      if(b.style.textShadow)g.fillText(line,x,y);
+      y+=b.font.lineHeight;
+    });
+  });
+  g.shadowColor='rgba(0,0,0,0)';g.shadowBlur=0;g.shadowOffsetX=0;g.shadowOffsetY=0;
+  try{g.letterSpacing='0px';}catch(e){}
+}
+function __hasCanvasOrBlock(el){
+  var kids=el.childNodes||[];
+  for(var i=0;i<kids.length;i++){
+    var c=kids[i];
+    if(c.nodeType===1){
+      var tag=(c.tagName||'').toLowerCase();
+      if(tag==='canvas')return true;
+      if(__hasCanvasOrBlock(c))return true;
+    }
+  }
+  return false;
+}
+function __paintNode(g,el,parentStyle,parentBox,W,H){
+  if(!el||el.nodeType!==1)return;
+  var tag=(el.tagName||'').toLowerCase();
+  if(tag==='canvas'){
+    if(el.width>0&&el.height>0)g.drawImage(el,0,0,W,H);
+    return;
+  }
+  var style=__styleOf(el,parentStyle);
+  var opacity=style.opacity===undefined?1:parseFloat(style.opacity);
+  if(isNaN(opacity))opacity=1;
+  if(opacity<=0)return;
+  var box=__boxOf(style,W,H,parentBox);
+  g.save();
+  g.globalAlpha*=opacity;
+  __paintBackground(g,style.background||style.backgroundColor,box,W,H);
+  if(__hasCanvasOrBlock(el)){
+    var kids=el.childNodes||[];
+    for(var i=0;i<kids.length;i++)__paintNode(g,kids[i],style,box,W,H);
+    // Teks langsung di elemen yang juga punya canvas/block (mis. TAMAT
+    // di AbsoluteFill flex) tetap digambar.
+    var ownText='';
+    for(var j=0;j<kids.length;j++){
+      if(kids[j].nodeType===3)ownText+=(kids[j].textContent!==undefined?kids[j].textContent:kids[j].text);
+    }
+    if(ownText.trim()){
+      var fake={childNodes:[{nodeType:3,textContent:ownText,text:ownText}]};
+      __paintText(g,fake,style,box,W,H);
+    }
+  }else{
+    __paintText(g,el,style,box,W,H);
+  }
+  g.restore();
+}
+function __composite(){
+  var cfg=window.__config||{width:1080,height:1920};
+  var W=cfg.width,H=cfg.height;
+  var canvas=window.__compCanvas;
+  if(!canvas){canvas=document.createElement('canvas');window.__compCanvas=canvas;}
+  if(canvas.width!==W)canvas.width=W;
+  if(canvas.height!==H)canvas.height=H;
+  var g=canvas.getContext('2d');
+  g.globalAlpha=1;
+  g.fillStyle='#000';
+  g.fillRect(0,0,W,H);
+  var root=document.getElementById('root');
+  if(root){
+    var box={x:0,y:0,w:W,h:H};
+    var kids=root.childNodes||[];
+    for(var i=0;i<kids.length;i++)__paintNode(g,kids[i],{},box,W,H);
+  }
+  return canvas;
+}
+
 window.__getConfig=function(){
   try{
     if(!window.__root)return 'ERR:no-root';
@@ -196,7 +650,7 @@ window.__getConfig=function(){
   }catch(e){return 'ERR:js:'+(e&&e.message||e);}
 };
 window.__setFrame=function(f){
-  window.__frame=f;window.__hookIdx=0;window.__effects=[];window.__seqStack=[];
+  window.__frame=f;window.__hookIdx=0;window.__effects=[];window.__seqStack=[];window.__frameCallbacks=[];
   if(!window.__comp)throw new Error('Komposisi belum dimuat');
   var el=window.__comp.component(window.__comp.defaultProps||{});
   var root=document.getElementById('root');
@@ -209,13 +663,15 @@ window.__setFrame=function(f){
   })(el);
   var effects=window.__effects;window.__effects=[];
   effects.forEach(function(fn){var cleanup=fn();});
+  __renderThree();
 };
 window.__capture=function(f){
   try{
     window.__setFrame(f);
-    var canvas=document.getElementById('c2v-canvas')||document.querySelector('canvas');
-    if(!canvas)return 'ERR:no-canvas';
-    return canvas.toDataURL('image/png');
+    var canvas=__composite();
+    var url=canvas.toDataURL('image/jpeg',0.92);
+    if(!url||url.length<100)return 'ERR:capture-kosong:'+String(url).slice(0,40);
+    return url;
   }catch(e){return 'ERR:js:'+(e&&e.message||e);}
 };
 "#;
@@ -394,6 +850,10 @@ impl Scanner {
         }
         s
     }
+}
+
+fn is_ident_part(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
 }
 
 fn is_ident_start(c: char) -> bool {
@@ -590,9 +1050,17 @@ fn transform_module(
                             stripped.push_str("function ");
                         }
                         sc.skip_ws_comments();
-                        let name = sc.read_ident();
+                        // export const W=1080,H=1920,... -> semua nama
+                        // declarator harus ter-export, bukan cuma pertama
+                        // (H undefined membuat canvas height 0 di HP).
+                        let names = if matches!(w.as_str(), "const" | "let" | "var") {
+                            declarator_names(&sc.chars, sc.pos)
+                        } else {
+                            let name = sc.read_ident();
+                            if name.is_empty() { Vec::new() } else { vec![name] }
+                        };
                         sc.pos = save2;
-                        if !name.is_empty() {
+                        for name in names {
                             if w == "let" || w == "var" {
                                 export_assigns.push(format!(
                                     "Object.defineProperty(exports,'{name}',{{get:()=>{name},set:v=>{{ {name}=v; }}}});"
@@ -709,6 +1177,118 @@ fn transform_module(
         body.push('\n');
     }
     Ok(body)
+}
+
+
+/// Nama-nama declarator pada `const a=1,b=f(2,3),c;` mulai dari pos
+/// (tepat setelah kata const/let/var). Berhenti di `;` tingkat atas.
+fn declarator_names(chars: &[char], start: usize) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut i = start;
+    let skip_ws = |mut i: usize| {
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        i
+    };
+    loop {
+        i = skip_ws(i);
+        if i >= chars.len() {
+            break;
+        }
+        if chars[i] == '{' || chars[i] == '[' {
+            // Destructuring: kumpulkan ident di dalamnya (kasar tapi cukup:
+            // nama properti ikut, tidak berbahaya sebagai exports ekstra
+            // hanya bila juga variabel lokal; batasi ke pola {a, b: c}).
+            let close = if chars[i] == '{' { '}' } else { ']' };
+            i += 1;
+            let mut depth = 1;
+            let mut last_ident = String::new();
+            while i < chars.len() && depth > 0 {
+                let c = chars[i];
+                if c == '{' || c == '[' {
+                    depth += 1;
+                    i += 1;
+                } else if c == close || c == '}' || c == ']' {
+                    depth -= 1;
+                    if depth == 0 && !last_ident.is_empty() {
+                        names.push(last_ident.clone());
+                        last_ident.clear();
+                    }
+                    i += 1;
+                } else if is_ident_start(c) {
+                    let s0 = i;
+                    while i < chars.len() && is_ident_part(chars[i]) {
+                        i += 1;
+                    }
+                    last_ident = chars[s0..i].iter().collect();
+                } else if c == ',' && depth == 1 {
+                    if !last_ident.is_empty() {
+                        names.push(last_ident.clone());
+                        last_ident.clear();
+                    }
+                    i += 1;
+                } else {
+                    i += 1;
+                }
+            }
+        } else if is_ident_start(chars[i]) {
+            let s0 = i;
+            while i < chars.len() && is_ident_part(chars[i]) {
+                i += 1;
+            }
+            names.push(chars[s0..i].iter().collect());
+        } else {
+            break;
+        }
+        // Lewati anotasi tipe + initializer sampai koma/semicolon atas.
+        let mut depth = 0i32;
+        let mut next_declarator = false;
+        while i < chars.len() {
+            let c = chars[i];
+            match c {
+                '"' | '\'' | '`' => {
+                    i += 1;
+                    while i < chars.len() && chars[i] != c {
+                        if chars[i] == '\\' {
+                            i += 1;
+                        }
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                '/' if i + 1 < chars.len() && chars[i + 1] == '*' => {
+                    i += 2;
+                    while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                        i += 1;
+                    }
+                    i += 2;
+                }
+                '(' | '[' | '{' => {
+                    depth += 1;
+                    i += 1;
+                }
+                ')' | ']' | '}' => {
+                    if depth == 0 {
+                        return names;
+                    }
+                    depth -= 1;
+                    i += 1;
+                }
+                ',' if depth == 0 => {
+                    i += 1;
+                    next_declarator = true;
+                    break;
+                }
+                ';' if depth == 0 => return names,
+                _ => i += 1,
+            }
+        }
+        if !next_declarator {
+            break;
+        }
+    }
+    names
 }
 
 fn copy_string_like(sc: &mut Scanner) {
@@ -913,6 +1493,13 @@ fn transform_into(
                     prev_sig = Some('(');
                     prev_ident.clear();
                 }
+            }
+            '!' if sc.peek_at(1) != Some('=')
+                && (matches!(prev_sig, Some(')') | Some(']') | Some('\"') | Some('\'') | Some('`'))
+                    || !prev_ident.is_empty()) =>
+            {
+                // Non-null assertion TS: getContext('2d')! / x!.y
+                sc.bump();
             }
             ':' if prev_sig == Some(')') => {
                 // Anotasi return type: ): Type { atau ): Type =>
@@ -1307,7 +1894,7 @@ fn parse_jsx(sc: &mut Scanner, import_map: &HashMap<String, String>) -> Result<S
     if sc.peek() == Some('>') {
         sc.bump();
         let children = parse_jsx_children(sc, "", import_map)?;
-        return Ok(format!("h('__fragment',null,[{}])", children.join(",")));
+        return Ok(format!("__h('__fragment',null,[{}])", children.join(",")));
     }
     let mut tag = String::new();
     while let Some(c) = sc.peek() {
@@ -1411,7 +1998,7 @@ fn parse_jsx(sc: &mut Scanner, import_map: &HashMap<String, String>) -> Result<S
         tag.clone()
     };
     Ok(format!(
-        "h({tag_expr},{{{}}},[{}])",
+        "__h({tag_expr},{{{}}},[{}])",
         attrs.join(","),
         children.join(",")
     ))
@@ -1463,8 +2050,32 @@ fn parse_jsx_children(
                     sc.bump();
                 }
                 let e = expr.trim();
-                // Komentar JSX {/* ... */} menghasilkan kosong
-                if !e.is_empty() {
+                // Komentar JSX {/* ... */} bukan ekspresi: buang, kalau
+                // tidak jadi "()" kosong yang syntax error.
+                let mut rest = e;
+                loop {
+                    rest = rest.trim_start();
+                    if let Some(r) = rest.strip_prefix("/*") {
+                        match r.find("*/") {
+                            Some(end) => rest = &r[end + 2..],
+                            None => {
+                                rest = "";
+                                break;
+                            }
+                        }
+                    } else if let Some(r) = rest.strip_prefix("//") {
+                        match r.find('\n') {
+                            Some(end) => rest = &r[end + 1..],
+                            None => {
+                                rest = "";
+                                break;
+                            }
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if !rest.trim().is_empty() {
                     children.push(format!("({e})"));
                 }
             }
@@ -1521,16 +2132,16 @@ fn resolve_local(
     Err(format!("Modul lokal tidak ditemukan: {spec} (dari {from})"))
 }
 
-const UNSUPPORTED: &[&str] = &[
-    "three",
-    "@react-three/fiber",
-    "@react-three/drei",
-    "@remotion/three",
-    "@remotion/media-utils",
-    "@remotion/skia",
-    "@remotion/lottie",
-    "@remotion/gif",
-];
+const UNSUPPORTED: &[&str] = &["@react-three/drei", "@remotion/skia", "@remotion/lottie", "@remotion/gif"];
+
+fn is_three_spec(spec: &str) -> bool {
+    spec == "three"
+        || spec.starts_with("three/examples/")
+        || spec.starts_with("three/addons/")
+        || spec == "@react-three/fiber"
+        || spec == "@remotion/three"
+        || spec == "@remotion/media-utils"
+}
 
 /// Bundle manifest proyek jadi JS, atau "ERR:<pesan>".
 pub fn bundle_project(manifest_json: &str) -> String {
@@ -1555,6 +2166,7 @@ fn bundle_inner(manifest_json: &str) -> Result<String, String> {
         .cloned()
         .ok_or("src/index.ts tidak ditemukan di ZIP")?;
 
+    let needs_three = std::cell::Cell::new(false);
     let mut order: Vec<String> = Vec::new();
     let mut bodies: HashMap<String, String> = HashMap::new();
     let mut stack = vec![entry.clone()];
@@ -1579,18 +2191,26 @@ fn bundle_inner(manifest_json: &str) -> Result<String, String> {
                 let id = resolve_local(&files, &path, spec)?;
                 deps.borrow_mut().push(id.clone());
                 Ok(id)
-            } else if spec == "remotion" || spec == "react" || spec == "react-dom"
+            } else if spec == "remotion"
+                || spec == "react"
+                || spec == "react-dom"
                 || spec == "react-dom/client"
+                || is_three_spec(spec)
             {
+                if is_three_spec(spec) {
+                    needs_three.set(true);
+                }
                 Ok(spec.to_string())
             } else if UNSUPPORTED.iter().any(|u| spec == *u || spec.starts_with(&format!("{u}/"))) {
                 Err(format!(
-                    "Proyek ini memakai '{spec}' (three.js/WebGL) yang belum didukung render di HP. \
-                     Code2Video saat ini hanya mendukung proyek Remotion canvas 2D."
+                    "Proyek ini memakai '{spec}' yang belum didukung render di HP. \
+                     Yang didukung: remotion, react, three, @react-three/fiber, \
+                     @remotion/three, @remotion/media-utils, dan modul lokal."
                 ))
             } else {
                 Err(format!(
-                    "Paket '{spec}' belum didukung di HP (hanya remotion, react, dan modul lokal)."
+                    "Paket '{spec}' belum didukung di HP (remotion, react, three, \
+                     @react-three/fiber, @remotion/three, @remotion/media-utils, modul lokal)."
                 ))
             }
         };
@@ -1606,6 +2226,10 @@ fn bundle_inner(manifest_json: &str) -> Result<String, String> {
     }
 
     let mut out = String::new();
+    if needs_three.get() {
+        // Penanda untuk Swift: muat Vendor/three-vendor.js sebelum bundle.
+        out.push_str("/*c2v-three*/\n");
+    }
     out.push_str(RUNTIME);
     out.push('\n');
     for path in &order {
@@ -1643,9 +2267,9 @@ mod tests {
             &HashMap::new(),
         )
         .unwrap();
-        assert!(js.contains("h(AbsoluteFill,{style:({background:'#000'})}"), "{js}");
-        assert!(js.contains("h('canvas',{ref:(ref),width:(W)},[])"), "{js}");
-        assert!(js.contains("h(Audio,{src:(staticFile('a.mp3'))},[])"), "{js}");
+        assert!(js.contains("__h(AbsoluteFill,{style:({background:'#000'})}"), "{js}");
+        assert!(js.contains("__h('canvas',{ref:(ref),width:(W)},[])"), "{js}");
+        assert!(js.contains("__h(Audio,{src:(staticFile('a.mp3'))},[])"), "{js}");
     }
 
     #[test]
@@ -1656,9 +2280,9 @@ mod tests {
             &HashMap::new(),
         )
         .unwrap();
-        assert!(js.contains("h('__fragment',null,["), "{js}");
-        assert!(js.contains("h('div',{className:'x'},['Halo',(name),'!'])"), "{js}");
-        assert!(js.contains("h('span',{key:(i)},[(i)])"), "{js}");
+        assert!(js.contains("__h('__fragment',null,["), "{js}");
+        assert!(js.contains("__h('div',{className:'x'},['Halo',(name),'!'])"), "{js}");
+        assert!(js.contains("__h('span',{key:(i)},[(i)])"), "{js}");
     }
 
     #[test]
@@ -1676,6 +2300,31 @@ mod tests {
     }
 
     #[test]
+    fn jsx_comment_child_dropped() {
+        let js = transform_code(
+            "const el = <div>{/* komentar */}<span>x</span>{/* lain */}</div>;",
+            true,
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert!(!js.contains("komentar"), "{js}");
+        assert!(!js.contains("()"), "{js}");
+    }
+
+    #[test]
+    fn strips_non_null_assertion() {
+        let js = transform_code(
+            "const g=c.getContext('2d')!;const y=x!.y;if(!a&&b!=c){f()}",
+            true,
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert!(js.contains("getContext('2d');"), "{js}");
+        assert!(js.contains("x.y"), "{js}");
+        assert!(js.contains("!a&&b!=c"), "{js}");
+    }
+
+    #[test]
     fn comparisons_not_jsx() {
         let js = transform_code(
             "if(a<b && c>d){x=a<b?1:2;} const y=arr.filter(v=>v<3);",
@@ -1684,7 +2333,7 @@ mod tests {
         )
         .unwrap();
         assert!(js.contains("a<b"), "{js}");
-        assert!(!js.contains("h("), "{js}");
+        assert!(!js.contains("__h("), "{js}");
     }
 
     #[test]
@@ -1705,12 +2354,43 @@ mod tests {
     }
 
     #[test]
-    fn three_rejected() {
+    fn export_multi_declarator() {
+        // Regresi Sumur: export const W=1080,H=1920 -> H harus ter-export,
+        // kalau tidak canvas height=undefined -> 0 -> preview hitam.
         let m = manifest(&[
             ("src/index.ts", "import {registerRoot} from 'remotion';import {Root} from './Root';registerRoot(Root);"),
-            ("src/Root.tsx", "import {ThreeCanvas} from '@remotion/three';export const Root=()=><ThreeCanvas/>;"),
+            ("src/Root.tsx", "import {Composition} from 'remotion';import {W,H} from './kit';export const Root=()=><Composition id=\"Episode\" component={Root} durationInFrames={1} fps={30} width={W} height={H}/>;"),
+            ("src/kit.ts", "export const W=1080,H=1920,TAU=7,K='#000';export let x=1,y=2;"),
         ]);
         let js = bundle_project(&m);
-        assert!(js.starts_with("ERR:") && js.contains("three"), "{js}");
+        assert!(!js.starts_with("ERR:"), "{js}");
+        for name in ["W", "H", "TAU", "K"] {
+            assert!(js.contains(&format!("exports.{name}={name};")), "{name} tidak ter-export: {js}");
+        }
+        assert!(js.contains("Object.defineProperty(exports,'y'"), "{js}");
+    }
+
+    #[test]
+    fn three_supported() {
+        let m = manifest(&[
+            ("src/index.ts", "import {registerRoot} from 'remotion';import {Root} from './Root';registerRoot(Root);"),
+            ("src/Root.tsx", "import {ThreeCanvas} from '@remotion/three';import {useThree} from '@react-three/fiber';import {useAudioData,visualizeAudio} from '@remotion/media-utils';import * as THREE from 'three';import {Reflector} from 'three/examples/jsm/objects/Reflector.js';export const Root=()=><ThreeCanvas><mesh position={[0,1,0]}><boxGeometry args={[1,1,1]}/><meshStandardMaterial color=\"#f00\"/></mesh></ThreeCanvas>;"),
+        ]);
+        let js = bundle_project(&m);
+        assert!(!js.starts_with("ERR:"), "{js}");
+        assert!(js.starts_with("/*c2v-three*/"), "penanda vendor three");
+        assert!(js.contains("__require('@remotion/three')"), "{js}");
+        assert!(js.contains("__require('three/examples/jsm/objects/Reflector.js')"), "{js}");
+        assert!(js.contains("__h('mesh'"), "{js}");
+    }
+
+    #[test]
+    fn drei_still_rejected() {
+        let m = manifest(&[
+            ("src/index.ts", "import {registerRoot} from 'remotion';import {Root} from './Root';registerRoot(Root);"),
+            ("src/Root.tsx", "import {OrbitControls} from '@react-three/drei';export const Root=()=><OrbitControls/>;"),
+        ]);
+        let js = bundle_project(&m);
+        assert!(js.starts_with("ERR:") && js.contains("drei"), "{js}");
     }
 }
