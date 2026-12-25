@@ -7,7 +7,7 @@ atau bagikan lewat share sheet.
 - Bundle ID: `com.xel.code2video`
 - Target: iOS 17.0 (iPhone 12 / iOS 17.5.1 aman)
 - Bahasa: **Rust** untuk core logic, SwiftUI untuk shell UI
-- v1: **tanpa audio** — tambahkan musik/suara di editor lain setelah render.
+- Mode Kode: tanpa audio. Mode Proyek ZIP: audio `public/*.mp3` di-mux ke MP4.
 
 ## Arsitektur: Rust core + Swift shell
 
@@ -25,6 +25,10 @@ Yang tinggal di Rust dan benar-benar dipanggil Swift:
   `c2v_bitrate`
 - builder script JS capture per frame (validasi canvas/renderFrame +
   `toDataURL`, error `ERR:...`) — `c2v_capture_js`
+- parser ZIP (central directory) — `c2v_zip_entries`
+- bundler proyek Remotion: resolusi impor lokal rekursif, inline JSON,
+  strip TypeScript ringan, transform JSX -> `h()`, shim `remotion`/`react`
+  deterministik per frame — `c2v_bundle_project`
 
 Kenapa masih ada Swift? UI (SwiftUI), WKWebView, dan AVAssetWriter
 adalah API Apple yang hanya bisa dipanggil dari Swift/Objective-C —
@@ -143,3 +147,58 @@ Code2Video/
   Examples.swift             wrapper Swift ke contoh dari Rust
   Code2Video-Bridging-Header.h  jembatan Swift <-> code2video.h
 ```
+
+
+## Mode Proyek ZIP (Remotion)
+
+Pilih file `.zip` proyek Remotion canvas 2D (struktur seperti
+`sumur-belakang-part1-fix.zip`: `src/index.ts` registerRoot, `Root.tsx`
+Composition, `Episode.tsx` menggambar ke canvas, modul lokal
+kit/Scenes/World/Character, `timeline.json`/`env.json`,
+`public/audio.mp3`). App membaca config komposisi (id, resolusi, fps,
+jumlah frame), preview bisa di-scrub per frame, lalu render
+deterministik frame demi frame jadi MP4 H.264 + audio AAC dari
+`public/*.mp3` (dipotong sepanjang durasi video; audio lebih pendek
+berakhir lebih dulu tanpa padding). Hasil bisa disimpan ke Foto /
+dibagikan.
+
+Cara kerja: Swift mengekstrak ZIP (entry stored disalin, deflate
+di-inflate pakai Compression framework — `COMPRESSION_ZLIB` di
+`compression_decode_buffer` menerima stream DEFLATE mentah format ZIP),
+mengirim manifest teks sumber ke Rust, Rust membundle jadi satu JS
+dengan shim Remotion/React minimal (`useCurrentFrame`, `useVideoConfig`,
+`AbsoluteFill`, `Audio`, `Sequence`, `interpolate`, `spring`, `Easing`,
+hooks dasar; live binding `export let` dipertahankan), WKWebView
+menjalankannya, tiap frame diambil via `__capture(frame)` ->
+`canvas.toDataURL('image/png')`.
+
+### Batasan jujur
+
+- **Proyek three.js/WebGL belum didukung** (mis. Toko Penukar Ingatan:
+  `three`, `@react-three/fiber`, `@remotion/three`,
+  `@remotion/media-utils`). App menolaknya dengan pesan jelas, bukan
+  render rusak diam-diam. Jalur capture saat ini canvas 2D saja.
+- Paket npm lain di luar `remotion`/`react`/`react-dom` dan modul lokal
+  ditolak dengan pesan jelas.
+- Aset eksternal (gambar/font dari internet atau `staticFile` selain
+  audio) tidak dimuat; font sistem saja (Georgia, sans-serif, dst).
+  Gambar cross-origin akan membuat canvas tainted.
+- Render panjang itu lambat: proyek 108,5 detik = 3255 frame PNG
+  1080x1920 satu per satu di HP, perkiraan kasar puluhan menit.
+  Ada progress + tombol batal; memori dijaga per frame
+  (autoreleasepool), tapi layar jangan dikunci selama render.
+- TS yang didukung yang ringan (anotasi umum, `type`/`interface`,
+  `as`, generik panggilan, JSX elemen/atribut/children/fragment/spread).
+  Sintaks TS eksotis bisa gagal bundle — pesan errornya ditampilkan.
+
+### Tes lokal bundler
+
+```bash
+cargo test --manifest-path rust/Cargo.toml
+node tools/test-bundle.mjs /path/ke/folder-proyek-hasil-unzip
+```
+
+Harness Node membundle proyek asli pakai Rust CLI yang sama
+(`rust/examples/bundle_cli.rs`), mengevaluasi hasilnya dengan stub
+DOM/canvas pencatat, dan merender frame 0/900/3000/terakhir untuk
+memastikan config + draw call benar.
