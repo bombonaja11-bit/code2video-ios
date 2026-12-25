@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;padding:0;background:#000;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style>
+</head><body>
+<canvas id="c"></canvas>
+<script>
+// Kontrak Code2Video: canvas#c + renderFrame(t, frame, fps)
+// t = detik. Gambar HANYA dari t supaya render deterministik.
+function renderFrame(t, frame, fps) {
+  var c = document.getElementById('c');
+  var x = c.getContext('2d');
+  var W = c.width, H = c.height;
+  var bpm = 140;
+  var beat = (t * bpm / 60) % 1;              // 0..1 tiap ketukan
+  var pulse = Math.pow(1 - beat, 2);          // hentakan di awal beat
+  var hue = (t * 40) % 360;
+
+  var g = x.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, 'hsl(' + hue + ',80%,14%)');
+  g.addColorStop(1, 'hsl(' + ((hue + 90) % 360) + ',85%,6%)');
+  x.fillStyle = g;
+  x.fillRect(0, 0, W, H);
+
+  // cincin jedag
+  for (var i = 0; i < 4; i++) {
+    var r = (beat + i / 4) % 1;
+    x.beginPath();
+    x.arc(W / 2, H / 2, r * W * 0.75, 0, Math.PI * 2);
+    x.strokeStyle = 'hsla(' + ((hue + 180) % 360) + ',100%,70%,' + (1 - r) * 0.55 + ')';
+    x.lineWidth = 6 + pulse * 14;
+    x.stroke();
+  }
+
+  // teks memantul + zoom beat
+  var scale = 1 + pulse * 0.28;
+  var bounce = Math.abs(Math.sin(t * Math.PI * bpm / 60)) * H * 0.03;
+  x.save();
+  x.translate(W / 2, H / 2 - bounce);
+  x.rotate(Math.sin(t * 2.2) * 0.045 * (1 + pulse));
+  x.scale(scale, scale);
+  x.textAlign = 'center';
+  x.textBaseline = 'middle';
+  x.font = '900 ' + (W * 0.19) + 'px Arial, sans-serif';
+  x.shadowColor = 'hsla(' + ((hue + 180) % 360) + ',100%,65%,0.9)';
+  x.shadowBlur = 40 + pulse * 70;
+  x.fillStyle = '#ffffff';
+  x.fillText('JEDAG!', 0, 0);
+  x.shadowBlur = 0;
+  x.font = '700 ' + (W * 0.045) + 'px Arial, sans-serif';
+  x.fillStyle = 'rgba(255,255,255,0.85)';
+  x.fillText('render dari kode, di iPhone', 0, W * 0.16);
+  x.restore();
+
+  // bar beat di bawah
+  x.fillStyle = 'rgba(255,255,255,0.18)';
+  x.fillRect(W * 0.1, H * 0.9, W * 0.8, 10);
+  x.fillStyle = '#fff';
+  x.fillRect(W * 0.1, H * 0.9, W * 0.8 * beat, 10);
+}
+</script>
+</body></html>

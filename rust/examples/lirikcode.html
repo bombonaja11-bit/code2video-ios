@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;padding:0;background:#000;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style>
+</head><body>
+<canvas id="c"></canvas>
+<script>
+// Lirikcode: lirik diketik sebagai kode, sinkron dari t saja.
+var LINES = [
+  { kw: 'const', name: 'hati',   str: '"masih di sini"' },
+  { kw: 'let',   name: 'rindu',  str: '"nggak pergi-pergi"' },
+  { kw: 'if',    name: 'kamu',   str: '"kembali"' },
+  { kw: 'return',name: 'kita',   str: '"mulai lagi"' }
+];
+var CHAR_TIME = 0.055;   // detik per karakter
+var LINE_GAP = 0.35;     // jeda antar baris
+
+function lineText(L) {
+  return L.kw + ' ' + L.name + ' = ' + L.str + ';';
+}
+function renderFrame(t, frame, fps) {
+  var c = document.getElementById('c');
+  var x = c.getContext('2d');
+  var W = c.width, H = c.height;
+
+  x.fillStyle = '#0d1117';
+  x.fillRect(0, 0, W, H);
+
+  // jendela editor miring ringan (tilt 3D sederhana)
+  var pad = W * 0.07;
+  var winW = W - pad * 2, winH = H * 0.52;
+  var winX = pad, winY = H * 0.24;
+  x.save();
+  x.translate(W / 2, winY + winH / 2);
+  x.transform(1, Math.sin(t * 0.5) * 0.012, -0.035, 1, 0, 0);
+  x.translate(-W / 2, -(winY + winH / 2));
+
+  x.shadowColor = 'rgba(0,0,0,0.6)';
+  x.shadowBlur = 50;
+  x.shadowOffsetY = 24;
+  x.fillStyle = '#161b22';
+  roundRect(x, winX, winY, winW, winH, 26);
+  x.fill();
+  x.shadowBlur = 0; x.shadowOffsetY = 0;
+
+  // title bar + lampu
+  x.fillStyle = '#21262d';
+  roundRect(x, winX, winY, winW, 64, 26);
+  x.fill();
+  x.fillRect(winX, winY + 38, winW, 26);
+  var dots = ['#ff5f57', '#febc2e', '#28c840'];
+  for (var d = 0; d < 3; d++) {
+    x.fillStyle = dots[d];
+    x.beginPath();
+    x.arc(winX + 40 + d * 42, winY + 32, 12, 0, Math.PI * 2);
+    x.fill();
+  }
+  x.fillStyle = '#8b949e';
+  x.font = '500 26px Menlo, monospace';
+  x.textAlign = 'left';
+  x.textBaseline = 'middle';
+  x.fillText('lirik.js', winX + 180, winY + 34);
+
+  // baris kode diketik berurutan
+  var fontSize = Math.max(24, W * 0.036);
+  x.font = fontSize + 'px Menlo, monospace';
+  var lineH = fontSize * 1.9;
+  var startY = winY + 130;
+  var elapsed = t;
+  var cursorX = winX + 44, cursorY = startY;
+
+  for (var i = 0; i < LINES.length; i++) {
+    var full = lineText(LINES[i]);
+    var dur = full.length * CHAR_TIME;
+    var shown = Math.floor(Math.min(full.length, Math.max(0, elapsed / CHAR_TIME)));
+    var y = startY + i * lineH;
+    if (shown > 0) {
+      drawColored(x, LINES[i], shown, winX + 44, y, fontSize);
+      cursorX = winX + 44 + x.measureText(full.substring(0, shown)).width + 4;
+      cursorY = y;
+    }
+    elapsed -= (dur + LINE_GAP);
+    if (elapsed < 0) break;
+  }
+
+  // kursor berkedip
+  if (Math.floor(t * 2) % 2 === 0) {
+    x.fillStyle = '#58a6ff';
+    x.fillRect(cursorX, cursorY - fontSize * 0.55, fontSize * 0.55, fontSize * 1.1);
+  }
+  x.restore();
+
+  x.textAlign = 'center';
+  x.font = '700 ' + (W * 0.04) + 'px Arial, sans-serif';
+  x.fillStyle = 'rgba(255,255,255,0.75)';
+  x.fillText('lirikcode dari HP', W / 2, H * 0.86);
+}
+function drawColored(x, L, shown, startX, y, fontSize) {
+  var parts = [
+    { s: L.kw,        col: '#ff7b72' },
+    { s: ' ',         col: '#e6edf3' },
+    { s: L.name,      col: '#79c0ff' },
+    { s: ' = ',       col: '#e6edf3' },
+    { s: L.str,       col: '#a5d6ff' },
+    { s: ';',         col: '#e6edf3' }
+  ];
+  var cx = startX, left = shown;
+  x.textAlign = 'left';
+  x.textBaseline = 'middle';
+  for (var p = 0; p < parts.length && left > 0; p++) {
+    var take = Math.min(parts[p].s.length, left);
+    var txt = parts[p].s.substring(0, take);
+    x.fillStyle = parts[p].col;
+    x.fillText(txt, cx, y);
+    cx += x.measureText(txt).width;
+    left -= take;
+  }
+}
+function roundRect(x, px, py, w, h, r) {
+  x.beginPath();
+  x.moveTo(px + r, py);
+  x.arcTo(px + w, py, px + w, py + h, r);
+  x.arcTo(px + w, py + h, px, py + h, r);
+  x.arcTo(px, py + h, px, py, r);
+  x.arcTo(px, py, px + w, py, r);
+  x.closePath();
+}
+</script>
+</body></html>
