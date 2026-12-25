@@ -31,13 +31,26 @@ final class ProjectEngine: ObservableObject {
 
     func cancel() { cancelRequested = true }
 
+    /// Vendor three.js 0.169.0 (Code2Video/Vendor/three-vendor.js),
+    /// dimuat hanya untuk proyek berpenanda /*c2v-three*/ dari bundler.
+    private static let threeVendorJS: String? = {
+        guard let url = Bundle.main.url(forResource: "three-vendor", withExtension: "js"),
+              let js = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        return js
+    }()
+
     static func shellHTML(bundleJS: String) -> String {
-        """
+        let vendorJS = threeVendorJS ?? "window.__vendorMissing=true;"
+        let vendor = bundleJS.hasPrefix("/*c2v-three*/")
+            ? "<script>" + vendorJS + "</script>"
+            : ""
+        return """
         <!doctype html><html><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1">
         <style>html,body{margin:0;padding:0;background:#000;height:100%;overflow:hidden}
         #root{position:absolute;inset:0}canvas{width:100%;height:100%;display:block}</style>
         </head><body><div id="root"></div>
+        \(vendor)
         <script>\(bundleJS)</script>
         </body></html>
         """
@@ -60,8 +73,8 @@ final class ProjectEngine: ObservableObject {
         }
         let cfg = try JSONDecoder().decode(ProjectConfig.self, from: Data(text.utf8))
         config = cfg
-        // Preview frame pertama
-        _ = try? await preview(frame: 0)
+        // Preview frame 30: frame 0 sering fade-in hitam penuh.
+        _ = try? await preview(frame: min(30, max(cfg.durationInFrames - 1, 0)))
         return cfg
     }
 
@@ -154,7 +167,8 @@ final class ProjectEngine: ObservableObject {
             }
             guard let dataURL = result as? String else {
                 writer.cancelWriting()
-                throw RenderError.badFrame
+                throw RenderError.jsError(
+                    "capture frame \(i) mengembalikan \(result == nil ? "nil" : String(describing: type(of: result!))) dari WKWebView")
             }
             if dataURL.hasPrefix("ERR:") {
                 writer.cancelWriting()
@@ -172,7 +186,7 @@ final class ProjectEngine: ObservableObject {
                           from: cg, width: cfg.width, height: cfg.height,
                           pool: adaptor.pixelBufferPool)
                 else {
-                    appendError = "frame \(i) gagal dibaca"
+                    appendError = "frame \(i) gagal dibaca (dataURL \(dataURL.count) char, awal: \(dataURL.prefix(60)))"
                     return
                 }
                 while !videoInput.isReadyForMoreMediaData && !cancelRequested {

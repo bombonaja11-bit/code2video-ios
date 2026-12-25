@@ -215,7 +215,7 @@ struct ContentView: View {
     private var projectSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Proyek Remotion (ZIP)").font(.headline)
-            Text("Pindahkan file .zip proyek ke folder Code2Video (Files > On My iPhone > Code2Video), lalu pencet namanya di bawah. Proyek three.js/WebGL belum didukung.")
+            Text("Pindahkan file .zip proyek ke folder Code2Video (Files > On My iPhone > Code2Video), lalu pencet namanya di bawah. Proyek canvas 2D dan three.js/WebGL didukung.")
                 .font(.footnote).foregroundStyle(.secondary)
             HStack {
                 Text("ZIP di folder Code2Video").font(.subheadline.bold())
@@ -260,7 +260,7 @@ struct ContentView: View {
                         Text("Tanpa audio di public/")
                     }
                     if cfg.durationInFrames > 900 {
-                        Text("Render panjang: \(cfg.durationInFrames) frame PNG satu per satu di HP bisa makan waktu lama (perkiraan kasar \(max(1, cfg.durationInFrames / 60))–\(max(2, cfg.durationInFrames / 20)) menit). Layar jangan dikunci; bisa dibatalkan kapan saja.")
+                        Text("Render panjang: \(cfg.durationInFrames) frame satu per satu di HP bisa makan waktu lama (perkiraan kasar \(max(1, cfg.durationInFrames / 60))–\(max(2, cfg.durationInFrames / 20)) menit). Layar jangan dikunci; bisa dibatalkan kapan saja.")
                             .foregroundStyle(.orange)
                     }
                 }
@@ -336,7 +336,7 @@ struct ContentView: View {
                 do {
                     let project = try ProjectImporter.importZip(url: url)
                     projectName = project.name
-                    scrubFrame = 0
+                    scrubFrame = 30
                     _ = try await projectEngine.load(project: project)
                 } catch {
                     errorMessage = error.localizedDescription
