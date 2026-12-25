@@ -368,7 +368,7 @@ struct ContentView: View {
                 Text("Code2Video")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(Theme.text)
-                Text(t("render proyek jadi video", "render projects into video"))
+                Text(t("render proyek jadi video · by @xexvyl", "render projects into video · by @xexvyl"))
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
             }
