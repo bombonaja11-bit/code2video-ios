@@ -181,11 +181,18 @@ final class RenderEngine: ObservableObject {
                 throw RenderError.badFrame
             }
 
+            let waitStart = Date()
             while !input.isReadyForMoreMediaData {
                 if cancelRequested {
                     writer.cancelWriting()
                     try? FileManager.default.removeItem(at: outURL)
                     throw RenderError.cancelled
+                }
+                if Date().timeIntervalSince(waitStart) > 10 {
+                    writer.cancelWriting()
+                    try? FileManager.default.removeItem(at: outURL)
+                    throw RenderError.writerFailed(
+                        "writer macet >10 detik di frame \(i) (status \(writer.status.rawValue): \(writer.error?.localizedDescription ?? "-"))")
                 }
                 try await Task.sleep(nanoseconds: 5_000_000)
             }

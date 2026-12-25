@@ -105,9 +105,16 @@ final class ProjectEngine: ObservableObject {
         try await loadHTML(Self.shellHTML(bundleJS: project.bundleJS), in: wv)
         _ = try await wv.evaluateJavaScript(String(cString: c2v_project_config_js()))
 
-        let outURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("code2video-\(project.name)-\(Int(Date().timeIntervalSince1970)).mp4")
+        // Dua tahap: render video TANPA audio dulu, mux audio belakangan.
+        // Satu writer video+audio deadlock di ~frame 31-35: writer berhenti
+        // menerima video menunggu audio (interleaving), audio tidak mengejar.
+        let stamp = Int(Date().timeIntervalSince1970)
+        let finalURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("code2video-\(project.name)-\(stamp).mp4")
+        let outURL = project.audioURL == nil ? finalURL : FileManager.default.temporaryDirectory
+            .appendingPathComponent("code2video-\(project.name)-\(stamp)-silent.mp4")
         try? FileManager.default.removeItem(at: outURL)
+        try? FileManager.default.removeItem(at: finalURL)
         let writer = try AVAssetWriter(outputURL: outURL, fileType: .mp4)
         let bitrate = Int(c2v_bitrate(UInt32(cfg.width), UInt32(cfg.height), UInt32(cfg.fps)))
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -132,23 +139,10 @@ final class ProjectEngine: ObservableObject {
         }
         writer.add(videoInput)
 
-        // Audio: decode mp3 -> PCM -> AAC. Gagal = render silent + peringatan.
-        var audio: AudioMuxer?
-        if let audioURL = project.audioURL {
-            do {
-                audio = try AudioMuxer(url: audioURL, writer: writer,
-                                       duration: cfg.durationSeconds)
-            } catch {
-                audioWarning = "Audio gagal di-mux (\(error.localizedDescription)); video tanpa suara."
-                audio = nil
-            }
-        }
-
         guard writer.startWriting() else {
             throw RenderError.writerFailed(writer.error?.localizedDescription ?? "startWriting gagal")
         }
         writer.startSession(atSourceTime: .zero)
-        audio?.start()
 
         let total = cfg.durationInFrames
         var lastUIUpdate = Date.distantPast
@@ -179,15 +173,18 @@ final class ProjectEngine: ObservableObject {
             // Tunggu writer siap TANPA memblokir main thread (dulu
             // Thread.sleep di sini bikin UI freeze total & tombol
             // batal tidak bisa disentuh).
+            let waitStart = Date()
             while !videoInput.isReadyForMoreMediaData {
-                // Writer bisa berhenti menerima video kalau audio
-                // tertinggal (interleaving): pompa audio di dalam loop
-                // tunggu, kalau tidak deadlock permanen (~frame 31).
-                audio?.pump(until: Double(i + 1) / Double(cfg.fps))
                 if cancelRequested {
                     writer.cancelWriting()
                     try? FileManager.default.removeItem(at: outURL)
                     throw RenderError.cancelled
+                }
+                if Date().timeIntervalSince(waitStart) > 10 {
+                    writer.cancelWriting()
+                    try? FileManager.default.removeItem(at: outURL)
+                    throw RenderError.writerFailed(
+                        "writer macet >10 detik di frame \(i) (status \(writer.status.rawValue): \(writer.error?.localizedDescription ?? "-"))")
                 }
                 try? await Task.sleep(nanoseconds: 5_000_000)
             }
@@ -219,14 +216,12 @@ final class ProjectEngine: ObservableObject {
                 writer.cancelWriting()
                 throw RenderError.writerFailed(appendError)
             }
-            // Suplai audio sampai waktu frame ini supaya writer tidak macet.
-            audio?.pump(until: Double(i + 1) / Double(cfg.fps))
             // Update UI di-throttle 250ms: @Published tiap frame bikin
             // SwiftUI re-render terus dan sentuhan terasa macet.
             let now = Date()
             if i == total - 1 || now.timeIntervalSince(lastUIUpdate) >= 0.25 {
                 lastUIUpdate = now
-                progress = Double(i + 1) / Double(total)
+                progress = Double(i + 1) / Double(total) * (project.audioURL == nil ? 1 : 0.95)
                 statusText = "Render frame \(i + 1)/\(total)…"
             }
             // Beri main runloop kesempatan memproses sentuhan (batal)
@@ -238,15 +233,163 @@ final class ProjectEngine: ObservableObject {
         }
 
         statusText = "Menyelesaikan file…"
-        audio?.finish()
         videoInput.markAsFinished()
         await writer.finishWriting()
         guard writer.status == .completed else {
             throw RenderError.writerFailed(writer.error?.localizedDescription ?? "finishWriting gagal")
         }
-        progress = 1
-        statusText = "Selesai"
-        return outURL
+        guard let audioURL = project.audioURL else {
+            progress = 1
+            statusText = "Selesai"
+            return outURL
+        }
+        // Tahap 2: mux audio (salin video terkompresi apa adanya,
+        // audio decode -> AAC, dipotong sepanjang video).
+        statusText = "Menggabungkan audio…"
+        do {
+            try await muxAudio(videoURL: outURL, audioURL: audioURL,
+                               outURL: finalURL, duration: cfg.durationSeconds)
+            try? FileManager.default.removeItem(at: outURL)
+            progress = 1
+            statusText = "Selesai"
+            return finalURL
+        } catch RenderError.cancelled {
+            try? FileManager.default.removeItem(at: outURL)
+            try? FileManager.default.removeItem(at: finalURL)
+            throw RenderError.cancelled
+        } catch {
+            audioWarning = "Audio gagal di-mux (\(error.localizedDescription)); video tanpa suara."
+            progress = 1
+            statusText = "Selesai (tanpa audio)"
+            return outURL
+        }
+    }
+
+
+    /// Mux audio ke video hasil render: track video disalin terkompresi
+    /// (tanpa re-encode), audio di-decode PCM lalu encode AAC 160 kbps,
+    /// dipotong sepanjang `duration`. Kedua reader dipompa bergantian
+    /// mengikuti kesiapan input writer; watchdog 10 detik tanpa progres
+    /// = error, bukan stuck selamanya.
+    private func muxAudio(videoURL: URL, audioURL: URL, outURL: URL,
+                          duration: Double) async throws {
+        let videoAsset = AVURLAsset(url: videoURL)
+        let audioAsset = AVURLAsset(url: audioURL)
+        guard let videoTrack = videoAsset.tracks(withMediaType: .video).first else {
+            throw RenderError.writerFailed("track video hasil render tidak ditemukan")
+        }
+        guard let audioTrack = audioAsset.tracks(withMediaType: .audio).first else {
+            throw RenderError.writerFailed("track audio tidak ditemukan")
+        }
+        let videoReader = try AVAssetReader(asset: videoAsset)
+        let videoOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: nil)
+        videoOutput.alwaysCopiesSampleData = false
+        guard videoReader.canAdd(videoOutput) else {
+            throw RenderError.writerFailed("reader video tidak bisa ditambahkan")
+        }
+        videoReader.add(videoOutput)
+        let audioReader = try AVAssetReader(asset: audioAsset)
+        let audioOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 44100,
+            AVNumberOfChannelsKey: 2,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+        ])
+        audioOutput.alwaysCopiesSampleData = false
+        guard audioReader.canAdd(audioOutput) else {
+            throw RenderError.writerFailed("reader audio tidak bisa ditambahkan")
+        }
+        audioReader.add(audioOutput)
+
+        try? FileManager.default.removeItem(at: outURL)
+        let writer = try AVAssetWriter(outputURL: outURL, fileType: .mp4)
+        let hint = videoTrack.formatDescriptions.first.map { $0 as! CMFormatDescription }
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: nil,
+                                            sourceFormatHint: hint)
+        videoInput.expectsMediaDataInRealTime = false
+        // Pertahankan orientasi/transform track asal.
+        videoInput.transform = videoTrack.preferredTransform
+        let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 44100,
+            AVNumberOfChannelsKey: 2,
+            AVEncoderBitRateKey: 160_000,
+        ])
+        audioInput.expectsMediaDataInRealTime = false
+        guard writer.canAdd(videoInput), writer.canAdd(audioInput) else {
+            throw RenderError.writerFailed("input mux tidak bisa ditambahkan")
+        }
+        writer.add(videoInput)
+        writer.add(audioInput)
+        guard writer.startWriting() else {
+            throw RenderError.writerFailed(writer.error?.localizedDescription ?? "mux startWriting gagal")
+        }
+        writer.startSession(atSourceTime: .zero)
+        guard videoReader.startReading(), audioReader.startReading() else {
+            writer.cancelWriting()
+            throw RenderError.writerFailed("reader mux gagal mulai")
+        }
+
+        var videoDone = false
+        var audioDone = false
+        var lastProgress = Date()
+        while !videoDone || !audioDone {
+            if cancelRequested {
+                writer.cancelWriting()
+                videoReader.cancelReading()
+                audioReader.cancelReading()
+                throw RenderError.cancelled
+            }
+            var progressed = false
+            if !videoDone && videoInput.isReadyForMoreMediaData {
+                if let sample = videoOutput.copyNextSampleBuffer() {
+                    if !videoInput.append(sample) {
+                        writer.cancelWriting()
+                        throw RenderError.writerFailed(
+                            writer.error?.localizedDescription ?? "append video mux gagal")
+                    }
+                } else {
+                    videoDone = true
+                    videoInput.markAsFinished()
+                }
+                progressed = true
+            }
+            if !audioDone && audioInput.isReadyForMoreMediaData {
+                if let sample = audioOutput.copyNextSampleBuffer() {
+                    let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+                    if pts >= duration {
+                        audioDone = true
+                        audioInput.markAsFinished()
+                    } else if !audioInput.append(sample) {
+                        writer.cancelWriting()
+                        throw RenderError.writerFailed(
+                            writer.error?.localizedDescription ?? "append audio mux gagal")
+                    }
+                } else {
+                    audioDone = true
+                    audioInput.markAsFinished()
+                }
+                progressed = true
+            }
+            if progressed {
+                lastProgress = Date()
+            } else {
+                if Date().timeIntervalSince(lastProgress) > 10 {
+                    writer.cancelWriting()
+                    videoReader.cancelReading()
+                    audioReader.cancelReading()
+                    throw RenderError.writerFailed("mux audio macet >10 detik")
+                }
+                try? await Task.sleep(nanoseconds: 5_000_000)
+            }
+        }
+        await writer.finishWriting()
+        guard writer.status == .completed else {
+            throw RenderError.writerFailed(
+                writer.error?.localizedDescription ?? "mux finishWriting gagal")
+        }
     }
 
     private func makeWebView(width: Int, height: Int) -> WKWebView {
@@ -275,85 +418,5 @@ final class ProjectEngine: ObservableObject {
             loadContinuation = cont
             wv.loadHTMLString(html, baseURL: nil)
         }
-    }
-}
-
-/// Baca audio (mp3/m4a/wav) sebagai PCM, tulis AAC ke writer,
-/// dipotong sepanjang durasi video.
-final class AudioMuxer {
-    private let reader: AVAssetReader
-    private let output: AVAssetReaderTrackOutput
-    private let input: AVAssetWriterInput
-    private let duration: Double
-    private var pending: CMSampleBuffer?
-    private var exhausted = false
-
-    init(url: URL, writer: AVAssetWriter, duration: Double) throws {
-        self.duration = duration
-        let asset = AVURLAsset(url: url)
-        guard let track = asset.tracks(withMediaType: .audio).first else {
-            throw RenderError.writerFailed("track audio tidak ditemukan")
-        }
-        reader = try AVAssetReader(asset: asset)
-        output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: 44100,
-            AVNumberOfChannelsKey: 2,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-        ])
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else {
-            throw RenderError.writerFailed("reader audio tidak bisa ditambahkan")
-        }
-        reader.add(output)
-        input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: 44100,
-            AVNumberOfChannelsKey: 2,
-            AVEncoderBitRateKey: 160_000,
-        ])
-        input.expectsMediaDataInRealTime = false
-        guard writer.canAdd(input) else {
-            throw RenderError.writerFailed("input audio tidak bisa ditambahkan")
-        }
-        writer.add(input)
-    }
-
-    func start() { reader.startReading() }
-
-    /// Tulis sample audio yang waktunya <= `until` detik.
-    func pump(until: Double) {
-        while input.isReadyForMoreMediaData {
-            if pending == nil && !exhausted {
-                pending = output.copyNextSampleBuffer()
-                if pending == nil { exhausted = true }
-            }
-            guard let sample = pending else { return }
-            let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
-            if pts > until || pts >= duration {
-                if pts >= duration { exhausted = true; pending = nil }
-                return
-            }
-            if !input.append(sample) {
-                exhausted = true
-                pending = nil
-                return
-            }
-            pending = nil
-        }
-    }
-
-    func finish() {
-        pump(until: duration)
-        // Kuras sisa yang masih muat (audio lebih pendek dari video
-        // dibiarkan berakhir lebih dulu, tanpa padding silence).
-        while !exhausted && input.isReadyForMoreMediaData {
-            pump(until: duration)
-            if pending != nil { break }
-        }
-        input.markAsFinished()
-        reader.cancelReading()
     }
 }
