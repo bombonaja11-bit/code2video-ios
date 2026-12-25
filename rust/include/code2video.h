@@ -9,6 +9,7 @@
 #define CODE2VIDEO_H
 
 #include <stdint.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -40,6 +41,17 @@ int64_t c2v_bitrate(uint32_t width, uint32_t height, uint32_t fps);
 // error sebagai "ERR:no-canvas" / "ERR:no-renderFrame" / "ERR:js:<pesan>").
 const char *c2v_capture_js(uint32_t width, uint32_t height, double t,
                            uint32_t frame, uint32_t fps);
+
+// Proyek ZIP Remotion (canvas 2D). Semua pointer valid sampai panggilan
+// fungsi yang sama berikutnya di thread yang sama; salin segera.
+// c2v_zip_entries: JSON array entry atau "ERR:<pesan>".
+const char *c2v_zip_entries(const uint8_t *data, size_t len);
+// c2v_bundle_project: manifest JSON {"path":"teks"} -> JS bundle
+// siap WKWebView, atau "ERR:<pesan>" (mis. proyek three.js/WebGL).
+const char *c2v_bundle_project(const char *manifest_json);
+const char *c2v_project_config_js(void);            // __getConfig()
+const char *c2v_project_capture_js(uint32_t frame); // __capture(frame)
+const char *c2v_project_preview_js(uint32_t frame); // __setFrame(frame)
 
 #ifdef __cplusplus
 }
