@@ -19,20 +19,22 @@ private enum Theme {
     static let raised = Color(red: 0.137, green: 0.137, blue: 0.145)    // #232325
     static let text = Color(red: 0.929, green: 0.929, blue: 0.929)      // #ededed
     static let secondary = Color(red: 0.631, green: 0.631, blue: 0.651) // #a1a1a6
-    static let muted = Color(red: 0.522, green: 0.522, blue: 0.545)     // #85858b
+    static let muted = Color(red: 0.576, green: 0.576, blue: 0.596)     // #939398, >=4.5:1 di semua surface
     static let hairline = Color.white.opacity(0.08)
     // Aksen tunggal: amber redup dari dunia edit bay (lampu tally / marker timeline).
     // Hanya untuk seleksi, progress, dan angka yang penting.
     static let accent = Color(red: 0.851, green: 0.643, blue: 0.255)    // #d9a441
     static let warning = Color(red: 0.780, green: 0.604, blue: 0.310)   // amber toned
-    static let danger = Color(red: 0.898, green: 0.282, blue: 0.302)    // #e5484d
+    static let danger = Color(red: 0.941, green: 0.400, blue: 0.420)    // #f0666b, >=4.5:1 di raised
+    static let onPrimary = Color(red: 0.078, green: 0.078, blue: 0.082)
+    static let selectedBg = Color(red: 0.851, green: 0.643, blue: 0.255).opacity(0.12)
 }
 
 private struct SectionLabel: View {
     let title: String
     var body: some View {
         Text(title)
-            .font(.system(size: 13, weight: .medium))
+            .font(.footnote.weight(.medium))
             .foregroundStyle(Theme.secondary)
     }
 }
@@ -73,8 +75,8 @@ private extension View {
     /// Tombol utama: off-white di atas gelap, teks gelap.
     func primaryButton() -> some View {
         self
-            .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(Color(red: 0.078, green: 0.078, blue: 0.082))
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(Theme.onPrimary)
             .frame(maxWidth: .infinity)
             .frame(height: 48)
             .background(Theme.text)
@@ -84,7 +86,7 @@ private extension View {
     /// Tombol sekunder: permukaan raised + hairline.
     func secondaryButton() -> some View {
         self
-            .font(.system(size: 15, weight: .regular))
+            .font(.subheadline)
             .foregroundStyle(Theme.text)
             .frame(maxWidth: .infinity)
             .frame(height: 44)
@@ -126,6 +128,8 @@ struct ContentView: View {
     @State private var errorMessage: String?
     @State private var showShare = false
     @State private var saveMessage: String?
+    @State private var selectedZipPath: String?
+    @State private var isLoadingProject = false
 
     static let presets: [ResolutionPreset] = [
         ResolutionPreset(id: "1080x1920", label: "1080×1920 Vertikal", width: 1080, height: 1920),
@@ -144,6 +148,7 @@ struct ContentView: View {
                         Text("Proyek ZIP").tag("zip")
                     }
                     .pickerStyle(.segmented)
+                    Group {
                     if mode == "zip" {
                         projectSection
                     } else {
@@ -157,6 +162,9 @@ struct ContentView: View {
                         }
                         helpSection
                     }
+                    }
+                    .transition(.opacity)
+                    .animation(.easeInOut(duration: 0.2), value: mode)
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 16)
@@ -199,10 +207,10 @@ struct ContentView: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("Code2Video")
-                .font(.system(size: 20, weight: .medium))
+                .font(.title3.weight(.medium))
                 .foregroundStyle(Theme.text)
-            Text("0.0.9 beta")
-                .font(.system(size: 12, design: .monospaced))
+            Text("0.0.10 beta")
+                .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(Theme.muted)
             Spacer()
         }
@@ -235,15 +243,15 @@ struct ContentView: View {
                 SectionLabel(title: "Preview")
                 Spacer()
                 Text("\(resolution.width)×\(resolution.height)")
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(Theme.muted)
                 Button {
                     previewToken += 1
                 } label: {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 14))
+                        .font(.subheadline)
                         .foregroundStyle(Theme.secondary)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Muat ulang preview")
             }
@@ -259,7 +267,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 8) {
             SectionLabel(title: "Kode HTML + JS")
             TextEditor(text: $code)
-                .font(.system(size: 12, design: .monospaced))
+                .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(Theme.text)
                 .frame(minHeight: 260)
                 .scrollContentBackground(.hidden)
@@ -277,7 +285,7 @@ struct ContentView: View {
                     }
                 }
             Text("Pencet ikon muat ulang di preview setelah mengubah kode")
-                .font(.system(size: 12))
+                .font(.caption)
                 .foregroundStyle(Theme.muted)
         }
     }
@@ -288,17 +296,19 @@ struct ContentView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Durasi").font(.system(size: 15))
+                    Text("Durasi").font(.subheadline)
                     Spacer()
                     Text("\(Int(duration)) dtk")
-                        .font(.system(size: 13, design: .monospaced))
+                        .font(.system(.footnote, design: .monospaced))
                         .foregroundStyle(Theme.secondary)
                 }
                 Slider(value: $duration, in: 1...60, step: 1)
+                    .accessibilityLabel("Durasi")
+                    .accessibilityValue("\(Int(duration)) detik")
             }
 
             HStack {
-                Text("FPS").font(.system(size: 15))
+                Text("FPS").font(.subheadline)
                 Spacer()
                 Picker("FPS", selection: $fps) {
                     Text("24").tag(24)
@@ -310,7 +320,7 @@ struct ContentView: View {
             }
 
             HStack {
-                Text("Resolusi").font(.system(size: 15))
+                Text("Resolusi").font(.subheadline)
                 Spacer()
                 Picker("Resolusi", selection: $resolution) {
                     ForEach(Self.presets) { preset in
@@ -321,7 +331,7 @@ struct ContentView: View {
             }
 
             Text("\(Int(duration) * fps) frame · MP4 H.264 · tanpa audio")
-                .font(.system(size: 12, design: .monospaced))
+                .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(Theme.muted)
         }
         .cardStyle()
@@ -334,65 +344,89 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 4) {
                 SectionLabel(title: "Proyek Remotion")
                 Text("Pindahkan .zip ke Files > On My iPhone > Code2Video, lalu pencet namanya")
-                    .font(.system(size: 13))
+                    .font(.footnote)
                     .foregroundStyle(Theme.muted)
+                    .lineSpacing(3)
             }
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Di folder Code2Video")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.footnote.weight(.medium))
                         .foregroundStyle(Theme.secondary)
                     Spacer()
                     Button { refreshFolderZips() } label: {
                         Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 14))
+                            .font(.subheadline)
                             .foregroundStyle(Theme.secondary)
-                            .frame(width: 32, height: 32)
+                            .frame(width: 44, height: 44)
                     }
                     .accessibilityLabel("Muat ulang daftar ZIP")
                 }
                 if folderZips.isEmpty {
-                    Text("Belum ada .zip terdeteksi")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.warning)
-                    Text("Pindahkan zip ke folder Code2Video, lalu muat ulang")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.muted)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Image(systemName: "tray")
+                            .font(.title3)
+                            .foregroundStyle(Theme.muted)
+                            .accessibilityHidden(true)
+                        Text("Belum ada .zip di folder Code2Video")
+                            .font(.subheadline.weight(.medium))
+                        Text("1. Buka Files > On My iPhone > Code2Video\n2. Pindahkan file .zip proyek ke folder itu\n3. Kembali ke sini, pencet muat ulang")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.secondary)
+                            .lineSpacing(3)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .cardStyle()
                 } else {
                     ForEach(folderZips, id: \.path) { url in
                         Button { handleZipPick(.success(url)) } label: {
                             HStack(spacing: 8) {
-                                Image(systemName: "doc.zipper")
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(Theme.muted)
+                                Image(systemName: selectedZipPath == url.path ? "checkmark.circle.fill" : "doc.zipper")
+                                    .font(.subheadline)
+                                    .foregroundStyle(selectedZipPath == url.path ? Theme.accent : Theme.muted)
                                     .frame(width: 20)
+                                    .accessibilityHidden(true)
                                 Text(url.lastPathComponent)
-                                    .font(.system(size: 14))
+                                    .font(.subheadline)
                                     .lineLimit(1)
                                 Spacer()
                                 Text(fileSizeText(url))
-                                    .font(.system(size: 12, design: .monospaced))
+                                    .font(.system(.caption, design: .monospaced))
                                     .foregroundStyle(Theme.muted)
                             }
                             .padding(.horizontal, 12)
-                            .frame(height: 44)
-                            .background(Theme.raised)
+                            .frame(minHeight: 48)
+                            .background(selectedZipPath == url.path ? Theme.selectedBg : Theme.raised)
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 10)
-                                    .stroke(Theme.hairline, lineWidth: 1)
+                                    .stroke(selectedZipPath == url.path ? Theme.accent : Theme.hairline,
+                                            lineWidth: selectedZipPath == url.path ? 1.5 : 1)
                             )
                         }
                         .buttonStyle(.plain)
+                        .disabled(isLoadingProject || projectEngine.isRendering)
+                        .opacity(isLoadingProject || projectEngine.isRendering ? 0.5 : 1)
+                        .accessibilityLabel("Proyek \(url.lastPathComponent), \(fileSizeText(url))")
+                        .accessibilityAddTraits(selectedZipPath == url.path ? [.isSelected] : [])
                     }
+                }
+                if isLoadingProject {
+                    HStack(spacing: 8) {
+                        ProgressView().tint(Theme.accent)
+                        Text("Memuat proyek…")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
                 }
                 Button {
                     showZipPicker = true
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "folder")
-                            .font(.system(size: 14))
+                            .font(.subheadline)
                             .foregroundStyle(Theme.secondary)
                         Text("Pilih lewat Files")
                     }
@@ -404,29 +438,29 @@ struct ContentView: View {
             if let cfg = projectEngine.config {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(projectName ?? "Proyek")
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.subheadline.weight(.medium))
                     Text("\(cfg.id) · \(cfg.width)×\(cfg.height) · \(cfg.fps) fps")
-                        .font(.system(size: 12, design: .monospaced))
+                        .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(Theme.secondary)
                     Text("\(cfg.durationInFrames) frame · \(String(format: "%.1f", cfg.durationSeconds)) dtk")
-                        .font(.system(size: 12, design: .monospaced))
+                        .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(Theme.secondary)
                     if let audio = projectEngine.project?.audioName {
                         Text("Audio \(audio)")
-                            .font(.system(size: 12, design: .monospaced))
+                            .font(.system(.caption, design: .monospaced))
                             .foregroundStyle(Theme.muted)
                     } else {
                         Text("Tanpa audio")
-                            .font(.system(size: 12, design: .monospaced))
+                            .font(.system(.caption, design: .monospaced))
                             .foregroundStyle(Theme.muted)
                     }
                     if cfg.durationInFrames > 900 {
                         Text("Render panjang, perkiraan \(max(1, cfg.durationInFrames / 60))–\(max(2, cfg.durationInFrames / 20)) menit")
-                            .font(.system(size: 13))
+                            .font(.footnote)
                             .foregroundStyle(Theme.warning)
                             .padding(.top, 4)
                         Text("Layar jangan dikunci. Bisa dibatalkan kapan saja")
-                            .font(.system(size: 12))
+                            .font(.caption)
                             .foregroundStyle(Theme.muted)
                     }
                 }
@@ -440,18 +474,21 @@ struct ContentView: View {
                         TimelineTicks()
                         HStack(spacing: 12) {
                             Text("f \(Int(scrubFrame))")
-                                .font(.system(size: 12, design: .monospaced))
+                                .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(Theme.secondary)
                                 .frame(width: 64, alignment: .leading)
                             Slider(value: $scrubFrame,
                                    in: 0...Double(max(cfg.durationInFrames - 1, 1)), step: 1)
                                 .disabled(projectEngine.isRendering)
+                                .opacity(projectEngine.isRendering ? 0.4 : 1)
+                                .accessibilityLabel("Frame preview")
+                                .accessibilityValue("Frame \(Int(scrubFrame)) dari \(cfg.durationInFrames)")
                                 .onChange(of: scrubFrame) { _, v in
                                     guard !projectEngine.isRendering else { return }
                                     Task { try? await projectEngine.preview(frame: Int(v)) }
                                 }
                             Text("\(cfg.durationInFrames)")
-                                .font(.system(size: 12, design: .monospaced))
+                                .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(Theme.muted)
                         }
                     }
@@ -470,7 +507,7 @@ struct ContentView: View {
                 }
                 if let warning = projectEngine.audioWarning {
                     Text(warning)
-                        .font(.system(size: 12))
+                        .font(.caption)
                         .foregroundStyle(Theme.warning)
                 }
                 if let url = projectResultURL {
@@ -485,18 +522,23 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 8) {
             ProgressView(value: progress)
                 .tint(Theme.accent)
-            HStack {
+                .accessibilityLabel("Kemajuan render")
+                .accessibilityValue("\(Int(progress * 100)) persen")
+            HStack(spacing: 8) {
+                if progress < 0.01 {
+                    ProgressView().tint(Theme.accent)
+                }
                 Text(status)
-                    .font(.system(size: 13))
+                    .font(.footnote)
                     .foregroundStyle(Theme.secondary)
                 Spacer()
                 Text("\(Int(progress * 100))%")
-                    .font(.system(size: 13, design: .monospaced))
+                    .font(.system(.footnote, design: .monospaced))
                     .foregroundStyle(Theme.accent)
             }
             Button(role: .destructive, action: cancel) {
                 Text("Batalkan render")
-                    .font(.system(size: 15))
+                    .font(.subheadline)
                     .foregroundStyle(Theme.danger)
                     .frame(maxWidth: .infinity)
                     .frame(height: 44)
@@ -532,7 +574,10 @@ struct ContentView: View {
             errorMessage = error.localizedDescription
         case .success(let url):
             projectResultURL = nil
+            selectedZipPath = url.path
+            isLoadingProject = true
             Task {
+                defer { isLoadingProject = false }
                 do {
                     let project = try ProjectImporter.importZip(url: url)
                     projectName = project.name
@@ -616,7 +661,7 @@ struct ContentView: View {
             • Ukuran canvas diatur app, baca c.width dan c.height
             • Mode kode tanpa audio, tambahkan di editor lain
             """)
-            .font(.system(size: 13))
+            .font(.footnote)
             .foregroundStyle(Theme.secondary)
             .lineSpacing(4)
         }
