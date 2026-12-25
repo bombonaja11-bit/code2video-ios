@@ -201,7 +201,7 @@ struct ContentView: View {
             Text("Code2Video")
                 .font(.system(size: 20, weight: .medium))
                 .foregroundStyle(Theme.text)
-            Text("0.0.8 beta")
+            Text("0.0.9 beta")
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(Theme.muted)
             Spacer()

@@ -253,9 +253,10 @@ final class RenderEngine: ObservableObject {
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         ) else { return nil }
 
-        // Balik vertikal: CGContext origin di bawah, canvas di atas.
-        context.translateBy(x: 0, y: CGFloat(height))
-        context.scaleBy(x: 1, y: -1)
+        // Tanpa flip: CGImage digambar tegak di koordinat konteks
+        // (origin bawah-kiri), dan baris memori 0 buffer = atas konteks,
+        // jadi baris 0 = atas gambar — persis yang H.264 harapkan.
+        // Flip translate/scale -1 di sini bikin video terbalik vertikal.
         context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
         return pixelBuffer
     }
