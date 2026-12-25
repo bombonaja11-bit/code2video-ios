@@ -11,31 +11,140 @@ struct ResolutionPreset: Identifiable, Hashable {
     let height: Int
 }
 
-// MARK: - Theme (unslop: graphite ramp, satu aksen, chrome tenang)
+// MARK: - Theme (Liquid Glass simulasi iOS 17: material frosted + specular, aksen amber)
 
 private enum Theme {
     static let bg = Color(red: 0.078, green: 0.078, blue: 0.082)        // #141415
     static let card = Color(red: 0.098, green: 0.098, blue: 0.106)      // #19191b
     static let raised = Color(red: 0.137, green: 0.137, blue: 0.145)    // #232325
     static let text = Color(red: 0.929, green: 0.929, blue: 0.929)      // #ededed
-    static let secondary = Color(red: 0.631, green: 0.631, blue: 0.651) // #a1a1a6
-    static let muted = Color(red: 0.576, green: 0.576, blue: 0.596)     // #939398, >=4.5:1 di semua surface
-    static let hairline = Color.white.opacity(0.08)
+    static let secondary = Color(red: 0.757, green: 0.757, blue: 0.776) // terang di atas material kaca
+    static let muted = Color(red: 0.678, green: 0.678, blue: 0.698)     // tetap terbaca di atas kaca gelap
+    static let hairline = Color.white.opacity(0.20) // tepi kaca terang (specular)
     // Aksen tunggal: amber redup dari dunia edit bay (lampu tally / marker timeline).
     // Hanya untuk seleksi, progress, dan angka yang penting.
     static let accent = Color(red: 0.851, green: 0.643, blue: 0.255)    // #d9a441
     static let warning = Color(red: 0.780, green: 0.604, blue: 0.310)   // amber toned
     static let danger = Color(red: 0.941, green: 0.400, blue: 0.420)    // #f0666b, >=4.5:1 di raised
     static let onPrimary = Color(red: 0.078, green: 0.078, blue: 0.082)
-    static let selectedBg = Color(red: 0.851, green: 0.643, blue: 0.255).opacity(0.12)
+    static let selectedBg = Color(red: 0.851, green: 0.643, blue: 0.255).opacity(0.22)
+    static let bgTop = Color(red: 0.106, green: 0.102, blue: 0.094)     // graphite hangat, atas
+    static let bgBottom = Color(red: 0.055, green: 0.055, blue: 0.059)  // graphite, bawah
+    static let accentSoft = Color(red: 0.851, green: 0.643, blue: 0.255).opacity(0.28)
+    static let topHighlight = Color.white.opacity(0.45)
+    // Orb ambient di belakang kaca: warna yang dibiaskan panel frosted.
+    static let orbAmber = Color(red: 0.851, green: 0.557, blue: 0.180)
+    static let orbTeal = Color(red: 0.106, green: 0.639, blue: 0.639)
+    static let orbRose = Color(red: 0.851, green: 0.322, blue: 0.420)
+    static let glassStroke = LinearGradient(
+        colors: [Color.white.opacity(0.65), Color.white.opacity(0.18), Color.white.opacity(0.35)],
+        startPoint: .topLeading, endPoint: .bottomTrailing)
+    static let glassSheen = LinearGradient(
+        colors: [Color.white.opacity(0.22), Color.white.opacity(0.05), Color.clear],
+        startPoint: .top, endPoint: .bottom)
+}
+
+/// Latar ambient: basis gelap + orb warna blur besar, supaya panel kaca
+/// membiaskan warna seperti Liquid Glass iOS 26 (disimulasi di iOS 17).
+private struct AmbientBackground: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Theme.bgTop, Theme.bg, Theme.bgBottom],
+                           startPoint: .top, endPoint: .bottom)
+            Circle().fill(Theme.orbAmber.opacity(0.55))
+                .frame(width: 340, height: 340)
+                .blur(radius: 90)
+                .offset(x: -130, y: -320)
+            Circle().fill(Theme.orbTeal.opacity(0.45))
+                .frame(width: 320, height: 320)
+                .blur(radius: 95)
+                .offset(x: 150, y: -60)
+            Circle().fill(Theme.orbRose.opacity(0.38))
+                .frame(width: 300, height: 300)
+                .blur(radius: 100)
+                .offset(x: -120, y: 300)
+            Circle().fill(Theme.orbAmber.opacity(0.35))
+                .frame(width: 260, height: 260)
+                .blur(radius: 85)
+                .offset(x: 140, y: 420)
+        }
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
+    }
 }
 
 private struct SectionLabel: View {
     let title: String
     var body: some View {
-        Text(title)
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(Theme.secondary)
+        HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 1)
+                .fill(Theme.accent)
+                .frame(width: 3, height: 12)
+            Text(title)
+                .font(.system(.footnote, design: .monospaced).weight(.medium))
+                .foregroundStyle(Theme.secondary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Logo mark: kotak amber + segitiga play + garis timeline, digambar shape.
+private struct LogoMark: View {
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 13)
+                .fill(LinearGradient(colors: [Theme.accent, Theme.orbAmber],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+            RoundedRectangle(cornerRadius: 13).fill(Theme.glassSheen)
+            RoundedRectangle(cornerRadius: 13)
+                .stroke(Color.white.opacity(0.7), lineWidth: 1)
+            Path { path in
+                path.move(to: CGPoint(x: 17, y: 13))
+                path.addLine(to: CGPoint(x: 17, y: 27))
+                path.addLine(to: CGPoint(x: 29, y: 20))
+                path.closeSubpath()
+            }
+            .fill(Theme.onPrimary)
+            Path { path in
+                path.move(to: CGPoint(x: 8, y: 34))
+                path.addLine(to: CGPoint(x: 36, y: 34))
+            }
+            .stroke(Theme.onPrimary.opacity(0.55), lineWidth: 2)
+        }
+        .frame(width: 44, height: 44)
+        .shadow(color: Theme.accent.opacity(0.4), radius: 10, y: 4)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Ilustrasi empty state: folder terbuka + panah masuk, shape saja.
+private struct EmptyFolderArt: View {
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color.white.opacity(0.10))
+                .frame(width: 96, height: 64)
+                .offset(y: 10)
+            RoundedRectangle(cornerRadius: 6)
+                .fill(Theme.accentSoft)
+                .frame(width: 44, height: 16)
+                .offset(x: -24, y: -24)
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Theme.hairline, lineWidth: 1)
+                .frame(width: 96, height: 64)
+                .offset(y: 10)
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: -22))
+                path.addLine(to: CGPoint(x: 0, y: 8))
+                path.move(to: CGPoint(x: -9, y: -2))
+                path.addLine(to: CGPoint(x: 0, y: 9))
+                path.addLine(to: CGPoint(x: 9, y: -2))
+            }
+            .stroke(Theme.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+            .offset(y: -6)
+        }
+        .frame(height: 96)
+        .accessibilityHidden(true)
     }
 }
 
@@ -61,50 +170,82 @@ private struct TimelineTicks: View {
 }
 
 private extension View {
-    func cardStyle() -> some View {
+    /// Panel Liquid Glass: material frosted + sheen + specular stroke + shadow lembut.
+    func glassPanel(radius: CGFloat = 20) -> some View {
         self
-            .padding(16)
-            .background(Theme.card)
+            .background {
+                ZStack {
+                    RoundedRectangle(cornerRadius: radius).fill(.ultraThinMaterial)
+                    RoundedRectangle(cornerRadius: radius).fill(Theme.glassSheen)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: radius))
+            .overlay(
+                RoundedRectangle(cornerRadius: radius)
+                    .stroke(Theme.glassStroke, lineWidth: 1)
+            )
+            .overlay(alignment: .top) {
+                Capsule()
+                    .fill(LinearGradient(colors: [.clear, Theme.topHighlight, .clear],
+                                         startPoint: .leading, endPoint: .trailing))
+                    .frame(height: 1.5)
+                    .padding(.horizontal, radius)
+                    .padding(.top, 1)
+            }
+            .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+    }
+
+    func cardStyle() -> some View {
+        self.padding(16).glassPanel(radius: 22)
+    }
+
+    /// Tombol utama: kaca amber dengan highlight specular, teks gelap.
+    func primaryButton() -> some View {
+        self
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Theme.onPrimary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 54)
+            .background {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16).fill(.ultraThinMaterial)
+                    RoundedRectangle(cornerRadius: 16)
+                        .fill(LinearGradient(colors: [Theme.accent.opacity(0.95),
+                                                      Theme.accent.opacity(0.72)],
+                                             startPoint: .top, endPoint: .bottom))
+                    RoundedRectangle(cornerRadius: 16).fill(Theme.glassSheen)
+                }
+            }
             .clipShape(RoundedRectangle(cornerRadius: 16))
             .overlay(
                 RoundedRectangle(cornerRadius: 16)
-                    .stroke(Theme.hairline, lineWidth: 1)
+                    .stroke(LinearGradient(colors: [Color.white.opacity(0.85),
+                                                    Color.white.opacity(0.25)],
+                                           startPoint: .top, endPoint: .bottom),
+                            lineWidth: 1)
             )
+            .shadow(color: Theme.accent.opacity(0.35), radius: 14, y: 6)
     }
 
-    /// Tombol utama: off-white di atas gelap, teks gelap.
-    func primaryButton() -> some View {
-        self
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(Theme.onPrimary)
-            .frame(maxWidth: .infinity)
-            .frame(height: 48)
-            .background(Theme.text)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-    }
-
-    /// Tombol sekunder: permukaan raised + hairline.
+    /// Tombol sekunder: kaca jernih frosted.
     func secondaryButton() -> some View {
         self
-            .font(.subheadline)
+            .font(.subheadline.weight(.medium))
             .foregroundStyle(Theme.text)
             .frame(maxWidth: .infinity)
-            .frame(height: 44)
-            .background(Theme.raised)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(Theme.hairline, lineWidth: 1)
-            )
+            .frame(height: 48)
+            .glassPanel(radius: 14)
     }
 
+    /// Bingkai stage kaca: sudut lebih bulat, tepi specular terang, shadow dalam lembut.
     func previewFrame() -> some View {
         self
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
             .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke(Theme.hairline, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 16)
+                    .stroke(Theme.glassStroke, lineWidth: 1.2)
             )
+            .shadow(color: .black.opacity(0.4), radius: 16, y: 8)
     }
 }
 
@@ -143,11 +284,8 @@ struct ContentView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     header
-                    Picker("Mode", selection: $mode) {
-                        Text("Kode").tag("kode")
-                        Text("Proyek ZIP").tag("zip")
-                    }
-                    .pickerStyle(.segmented)
+                    modeSwitch
+                    statsStrip
                     Group {
                     if mode == "zip" {
                         projectSection
@@ -156,7 +294,6 @@ struct ContentView: View {
                         previewSection
                         editorSection
                         settingsSection
-                        renderSection
                         if let resultURL = resultURL {
                             resultSection(url: resultURL)
                         }
@@ -169,12 +306,12 @@ struct ContentView: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 16)
             }
-            .background(Theme.bg.ignoresSafeArea())
+            .background(AmbientBackground())
             .foregroundStyle(Theme.text)
             .tint(Theme.accent)
             .preferredColorScheme(.dark)
-            .navigationTitle("Code2Video")
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
             .alert("Render gagal", isPresented: Binding(
                 get: { errorMessage != nil },
                 set: { if !$0 { errorMessage = nil } }
@@ -205,122 +342,439 @@ struct ContentView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("Code2Video")
-                .font(.title3.weight(.medium))
-                .foregroundStyle(Theme.text)
-            Text("0.0.10 beta")
-                .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(Theme.muted)
+        HStack(spacing: 12) {
+            LogoMark()
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Code2Video")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+                Text("render proyek jadi video")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            }
             Spacer()
+            VStack(alignment: .trailing, spacing: 6) {
+                Text("0.1.1 beta")
+                    .font(.system(.caption2, design: .monospaced).weight(.medium))
+                    .foregroundStyle(Theme.accent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.ultraThinMaterial)
+                    .background(Theme.accentSoft)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(Theme.accent.opacity(0.55), lineWidth: 1))
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(folderZips.isEmpty ? Theme.muted : Theme.accent)
+                        .frame(width: 7, height: 7)
+                    Text("\(folderZips.count) zip")
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(Theme.muted)
+                }
+            }
         }
+        .padding(14)
+        .glassPanel(radius: 24)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Code2Video versi 0.1.1 beta, \(folderZips.count) file zip di folder")
+    }
+
+    /// Switch mode custom: pill dengan indikator amber meluncur.
+    private var modeSwitch: some View {
+        GeometryReader { geo in
+            let half = geo.size.width / 2
+            ZStack(alignment: .leading) {
+                Capsule().fill(.ultraThinMaterial)
+                    .overlay(Capsule().fill(Theme.glassSheen))
+                    .overlay(Capsule().stroke(Theme.glassStroke, lineWidth: 1))
+                    .shadow(color: .black.opacity(0.3), radius: 14, y: 6)
+                Capsule()
+                    .fill(LinearGradient(colors: [Theme.accent, Theme.accent.opacity(0.78)],
+                                         startPoint: .top, endPoint: .bottom))
+                    .overlay(Capsule().fill(Theme.glassSheen))
+                    .overlay(Capsule().stroke(Color.white.opacity(0.65), lineWidth: 1))
+                    .shadow(color: Theme.accent.opacity(0.35), radius: 10, y: 4)
+                    .frame(width: half - 4, height: 44)
+                    .offset(x: mode == "zip" ? half + 2 : 2)
+                    .animation(.spring(response: 0.32, dampingFraction: 0.85), value: mode)
+                HStack(spacing: 0) {
+                    modeButton(title: "Kode", icon: "chevron.left.forwardslash.chevron.right",
+                               value: "kode", width: half)
+                    modeButton(title: "Proyek ZIP", icon: "doc.zipper",
+                               value: "zip", width: half)
+                }
+            }
+        }
+        .frame(height: 52)
+    }
+
+    private func modeButton(title: String, icon: String, value: String, width: CGFloat) -> some View {
+        Button {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) { mode = value }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: icon).font(.footnote.weight(.semibold))
+                Text(title).font(.subheadline.weight(.medium))
+            }
+            .foregroundStyle(mode == value ? Theme.onPrimary : Theme.secondary)
+            .frame(width: width, height: 52)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Mode \(title)")
+        .accessibilityAddTraits(mode == value ? [.isSelected] : [])
+    }
+
+    private func timecode(frame: Int, fps: Int) -> String {
+        let total = Double(frame) / Double(max(fps, 1))
+        let m = Int(total) / 60
+        let sec = total - Double(m * 60)
+        return String(format: "%02d:%04.1f", m, sec)
+    }
+
+    private func statTile(label: String, value: String, icon: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+                Text(label)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(Theme.muted)
+            }
+            Text(value)
+                .font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.hairline, lineWidth: 1))
+        .overlay(alignment: .top) {
+            Rectangle().fill(Theme.topHighlight).frame(height: 1).padding(.horizontal, 14)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(label) \(value)")
+    }
+
+    private var statsStrip: some View {
+        HStack(spacing: 8) {
+            if mode == "zip", let cfg = projectEngine.config {
+                statTile(label: "resolusi", value: "\(cfg.width)×\(cfg.height)", icon: "rectangle.dashed")
+                statTile(label: "fps", value: "\(cfg.fps)", icon: "gauge.with.dots.needle.33percent")
+                statTile(label: "frame", value: "\(cfg.durationInFrames)", icon: "film.stack")
+                statTile(label: "durasi", value: String(format: "%.1f dtk", cfg.durationSeconds), icon: "timer")
+            } else if mode == "zip" {
+                statTile(label: "zip", value: "\(folderZips.count)", icon: "doc.zipper")
+                statTile(label: "folder", value: "Code2Video", icon: "folder")
+                statTile(label: "status", value: isLoadingProject ? "memuat" : "siap", icon: "circle.dotted")
+            } else {
+                statTile(label: "resolusi", value: "\(resolution.width)×\(resolution.height)", icon: "rectangle.dashed")
+                statTile(label: "fps", value: "\(fps)", icon: "gauge.with.dots.needle.33percent")
+                statTile(label: "frame", value: "\(Int(duration) * fps)", icon: "film.stack")
+                statTile(label: "durasi", value: "\(Int(duration)) dtk", icon: "timer")
+            }
+        }
+    }
+
+    /// Ruler timeline dengan playhead amber di posisi scrub.
+    private func timelineRuler(fraction: Double) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                TimelineTicks()
+                Rectangle()
+                    .fill(Theme.accent)
+                    .frame(width: 2, height: 16)
+                    .offset(x: max(0, min(geo.size.width - 2, geo.size.width * fraction)))
+                Circle()
+                    .fill(Theme.accent)
+                    .frame(width: 8, height: 8)
+                    .offset(x: max(0, min(geo.size.width - 8, geo.size.width * fraction - 3)), y: -4)
+            }
+        }
+        .frame(height: 16)
+        .accessibilityHidden(true)
+    }
+
+    /// Tanda sudut stage preview, gaya viewfinder.
+    private var cornerMarks: some View {
+        GeometryReader { geo in
+            let l: CGFloat = 18, inset: CGFloat = 8
+            Path { path in
+                for (x, y, dx, dy) in [(inset, inset, 1.0, 1.0),
+                                       (geo.size.width - inset, inset, -1.0, 1.0),
+                                       (inset, geo.size.height - inset, 1.0, -1.0),
+                                       (geo.size.width - inset, geo.size.height - inset, -1.0, -1.0)] {
+                    path.move(to: CGPoint(x: x + l * dx, y: y))
+                    path.addLine(to: CGPoint(x: x, y: y))
+                    path.addLine(to: CGPoint(x: x, y: y + l * dy))
+                }
+            }
+            .stroke(Theme.accent.opacity(0.75), lineWidth: 2)
+        }
+        .accessibilityHidden(true)
+    }
+
+    /// Action bar lengket di bawah: render / progress / batal selalu terlihat.
+    private var bottomBar: some View {
+        VStack(spacing: 10) {
+            if mode == "zip" {
+                if projectEngine.isRendering {
+                    renderProgress(status: projectEngine.statusText,
+                                   progress: projectEngine.progress) {
+                        projectEngine.cancel()
+                    }
+                } else if projectEngine.config != nil {
+                    Button { startProjectRender() } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "play.fill").font(.footnote)
+                            Text("Render jadi video")
+                        }
+                        .primaryButton()
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text(isLoadingProject ? "Memuat proyek…" : "Pilih proyek ZIP dulu")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.muted)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 52)
+                        .glassPanel(radius: 16)
+                }
+            } else if engine.isRendering {
+                renderProgress(status: engine.statusText,
+                               progress: engine.progress) {
+                    engine.cancel()
+                }
+            } else {
+                Button { startRender() } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "play.fill").font(.footnote)
+                        Text("Render jadi video")
+                    }
+                    .primaryButton()
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .glassPanel(radius: 26)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
     }
 
     // MARK: - Sections
 
     private var examplePicker: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             SectionLabel(title: "Contoh")
-            Picker("Contoh", selection: $selectedExample) {
-                ForEach(Examples.all) { example in
-                    Text(example.name).tag(example.id)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Examples.all) { example in
+                        chip(title: example.name, selected: selectedExample == example.id) {
+                            selectedExample = example.id
+                            code = example.code
+                            previewToken += 1
+                        }
+                    }
+                    chip(title: "Kodeku", selected: selectedExample == "custom") {
+                        selectedExample = "custom"
+                    }
                 }
-                Text("Kodeku").tag("custom")
-            }
-            .pickerStyle(.segmented)
-            .onChange(of: selectedExample) { _, newValue in
-                if let example = Examples.all.first(where: { $0.id == newValue }) {
-                    code = example.code
-                    previewToken += 1
-                }
+                .padding(.vertical, 2)
             }
         }
     }
 
+    private func chip(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(selected ? Theme.onPrimary : Theme.secondary)
+                .padding(.horizontal, 14)
+                .frame(height: 44)
+                .background(selected ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.ultraThinMaterial))
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(selected ? Theme.accent : Theme.hairline, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Contoh \(title)")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
     private var previewSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                SectionLabel(title: "Preview")
+                SectionLabel(title: "Stage preview")
                 Spacer()
-                Text("\(resolution.width)×\(resolution.height)")
+                Text("\(resolution.width)×\(resolution.height) · \(fps) fps")
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(Theme.muted)
-                Button {
-                    previewToken += 1
-                } label: {
+                Button { previewToken += 1 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.subheadline)
                         .foregroundStyle(Theme.secondary)
                         .frame(width: 44, height: 44)
+                        .background(.ultraThinMaterial)
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
                 }
                 .accessibilityLabel("Muat ulang preview")
             }
-            PreviewWebView(html: previewHTML(), token: previewToken)
-                .aspectRatio(CGFloat(resolution.width) / CGFloat(resolution.height), contentMode: .fit)
-                .frame(maxHeight: 420)
-                .previewFrame()
-            TimelineTicks()
+            VStack(spacing: 10) {
+                timelineRuler(fraction: 0)
+                ZStack(alignment: .topLeading) {
+                    PreviewWebView(html: previewHTML(), token: previewToken)
+                        .aspectRatio(CGFloat(resolution.width) / CGFloat(resolution.height), contentMode: .fit)
+                        .frame(maxHeight: 420)
+                        .previewFrame()
+                    cornerMarks
+                    Text("LIVE")
+                        .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                        .foregroundStyle(Theme.onPrimary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Theme.accent.opacity(0.92))
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.6), lineWidth: 1))
+                        .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
+                        .padding(14)
+                }
+                HStack {
+                    Text("f 0 / \(Int(duration) * fps)")
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(Theme.secondary)
+                    Spacer()
+                    Text("00:00.0 · loop \(Int(duration)) dtk")
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(Theme.muted)
+                }
+                .padding(.horizontal, 4)
+            }
+            .padding(12)
+            .background(.ultraThinMaterial)
+            .clipShape(RoundedRectangle(cornerRadius: 20))
+            .overlay(RoundedRectangle(cornerRadius: 20).stroke(Theme.hairline, lineWidth: 1))
+            .overlay(alignment: .top) {
+                Rectangle().fill(Theme.topHighlight).frame(height: 1).padding(.horizontal, 20)
+            }
         }
     }
 
     private var editorSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionLabel(title: "Kode HTML + JS")
-            TextEditor(text: $code)
-                .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(Theme.text)
-                .frame(minHeight: 260)
-                .scrollContentBackground(.hidden)
-                .padding(12)
-                .background(Theme.card)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(Theme.hairline, lineWidth: 1)
-                )
-                .onChange(of: code) { _, _ in
-                    if selectedExample != "custom",
-                       Examples.all.first(where: { $0.id == selectedExample })?.code != code {
-                        selectedExample = "custom"
-                    }
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(title: "Editor")
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Circle().fill(Theme.danger.opacity(0.8)).frame(width: 10, height: 10)
+                    Circle().fill(Theme.warning.opacity(0.9)).frame(width: 10, height: 10)
+                    Circle().fill(Theme.accent).frame(width: 10, height: 10)
+                    Text("main.html")
+                        .font(.system(.caption, design: .monospaced).weight(.medium))
+                        .foregroundStyle(Theme.secondary)
+                        .padding(.leading, 6)
+                    Spacer()
+                    Text("\(code.components(separatedBy: "\n").count) baris")
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(Theme.muted)
                 }
-            Text("Pencet ikon muat ulang di preview setelah mengubah kode")
+                .padding(.horizontal, 14)
+                .frame(height: 44)
+                .background(.thinMaterial)
+                Rectangle().fill(Theme.hairline).frame(height: 1)
+                HStack(alignment: .top, spacing: 0) {
+                    VStack(alignment: .trailing, spacing: 3) {
+                        ForEach(1...24, id: \.self) { n in
+                            Text("\(n)")
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(Theme.muted.opacity(0.65))
+                        }
+                    }
+                    .padding(.top, 14)
+                    .padding(.horizontal, 8)
+                    .frame(width: 36)
+                    .accessibilityHidden(true)
+                    Rectangle().fill(Theme.hairline).frame(width: 1)
+                    TextEditor(text: $code)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(Theme.text)
+                        .frame(minHeight: 260)
+                        .scrollContentBackground(.hidden)
+                        .padding(8)
+                        .onChange(of: code) { _, _ in
+                            if selectedExample != "custom",
+                               Examples.all.first(where: { $0.id == selectedExample })?.code != code {
+                                selectedExample = "custom"
+                            }
+                        }
+                }
+            }
+            .background(.ultraThinMaterial)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.hairline, lineWidth: 1))
+            Text("Pencet ikon muat ulang di stage setelah mengubah kode")
                 .font(.caption)
                 .foregroundStyle(Theme.muted)
+        }
+    }
+
+    private func settingRow(icon: String, title: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+                .frame(width: 32, height: 32)
+                .background(Theme.accentSoft)
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+                .accessibilityHidden(true)
+            Text(title).font(.subheadline)
         }
     }
 
     private var settingsSection: some View {
         VStack(alignment: .leading, spacing: 16) {
             SectionLabel(title: "Pengaturan render")
-
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("Durasi").font(.subheadline)
+                    settingRow(icon: "timer", title: "Durasi")
                     Spacer()
                     Text("\(Int(duration)) dtk")
-                        .font(.system(.footnote, design: .monospaced))
-                        .foregroundStyle(Theme.secondary)
+                        .font(.system(.footnote, design: .monospaced).weight(.semibold))
+                        .foregroundStyle(Theme.accent)
                 }
                 Slider(value: $duration, in: 1...60, step: 1)
                     .accessibilityLabel("Durasi")
                     .accessibilityValue("\(Int(duration)) detik")
             }
-
+            Rectangle().fill(Theme.hairline).frame(height: 1)
             HStack {
-                Text("FPS").font(.subheadline)
+                settingRow(icon: "gauge.with.dots.needle.33percent", title: "FPS")
                 Spacer()
-                Picker("FPS", selection: $fps) {
-                    Text("24").tag(24)
-                    Text("30").tag(30)
-                    Text("60").tag(60)
+                HStack(spacing: 6) {
+                    ForEach([24, 30, 60], id: \.self) { value in
+                        Button { fps = value } label: {
+                            Text("\(value)")
+                                .font(.system(.footnote, design: .monospaced).weight(.medium))
+                                .foregroundStyle(fps == value ? Theme.onPrimary : Theme.secondary)
+                                .frame(width: 48, height: 44)
+                                .background(fps == value ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.thinMaterial))
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .overlay(RoundedRectangle(cornerRadius: 10)
+                                    .stroke(fps == value ? Theme.accent : Theme.hairline, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(value) fps")
+                        .accessibilityAddTraits(fps == value ? [.isSelected] : [])
+                    }
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 180)
             }
-
+            Rectangle().fill(Theme.hairline).frame(height: 1)
             HStack {
-                Text("Resolusi").font(.subheadline)
+                settingRow(icon: "rectangle.dashed", title: "Resolusi")
                 Spacer()
                 Picker("Resolusi", selection: $resolution) {
                     ForEach(Self.presets) { preset in
@@ -329,7 +783,6 @@ struct ContentView: View {
                 }
                 .pickerStyle(.menu)
             }
-
             Text("\(Int(duration) * fps) frame · MP4 H.264 · tanpa audio")
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(Theme.muted)
@@ -364,52 +817,75 @@ struct ContentView: View {
                     .accessibilityLabel("Muat ulang daftar ZIP")
                 }
                 if folderZips.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Image(systemName: "tray")
-                            .font(.title3)
-                            .foregroundStyle(Theme.muted)
-                            .accessibilityHidden(true)
+                    VStack(spacing: 10) {
+                        EmptyFolderArt()
                         Text("Belum ada .zip di folder Code2Video")
                             .font(.subheadline.weight(.medium))
                         Text("1. Buka Files > On My iPhone > Code2Video\n2. Pindahkan file .zip proyek ke folder itu\n3. Kembali ke sini, pencet muat ulang")
                             .font(.footnote)
                             .foregroundStyle(Theme.secondary)
-                            .lineSpacing(3)
+                            .lineSpacing(4)
+                            .multilineTextAlignment(.center)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
                     .cardStyle()
                 } else {
                     ForEach(folderZips, id: \.path) { url in
+                        let selected = selectedZipPath == url.path
                         Button { handleZipPick(.success(url)) } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: selectedZipPath == url.path ? "checkmark.circle.fill" : "doc.zipper")
-                                    .font(.subheadline)
-                                    .foregroundStyle(selectedZipPath == url.path ? Theme.accent : Theme.muted)
-                                    .frame(width: 20)
-                                    .accessibilityHidden(true)
-                                Text(url.lastPathComponent)
-                                    .font(.subheadline)
-                                    .lineLimit(1)
+                            HStack(spacing: 12) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 12)
+                                        .fill(selected ? Theme.accent : Theme.accentSoft)
+                                    Image(systemName: "doc.zipper")
+                                        .font(.body.weight(.semibold))
+                                        .foregroundStyle(selected ? Theme.onPrimary : Theme.accent)
+                                }
+                                .frame(width: 48, height: 48)
+                                .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(url.lastPathComponent)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(Theme.text)
+                                        .lineLimit(1)
+                                    Text("Remotion ZIP · \(fileSizeText(url))")
+                                        .font(.system(.caption, design: .monospaced))
+                                        .foregroundStyle(Theme.muted)
+                                }
                                 Spacer()
-                                Text(fileSizeText(url))
-                                    .font(.system(.caption, design: .monospaced))
-                                    .foregroundStyle(Theme.muted)
+                                if selected {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.title3)
+                                        .foregroundStyle(Theme.accent)
+                                } else {
+                                    Image(systemName: "chevron.right")
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(Theme.muted)
+                                }
                             }
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 48)
-                            .background(selectedZipPath == url.path ? Theme.selectedBg : Theme.raised)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .padding(12)
+                            .frame(minHeight: 72)
+                            .background(.ultraThinMaterial)
+                            .background(selected ? Theme.selectedBg : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 16))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .stroke(selectedZipPath == url.path ? Theme.accent : Theme.hairline,
-                                            lineWidth: selectedZipPath == url.path ? 1.5 : 1)
+                                RoundedRectangle(cornerRadius: 16)
+                                    .stroke(selected ? Theme.accent : Theme.hairline,
+                                            lineWidth: selected ? 1.5 : 1)
                             )
+                            .overlay(alignment: .top) {
+                                Rectangle().fill(Theme.topHighlight).frame(height: 1)
+                                    .padding(.horizontal, 16)
+                            }
+                            .shadow(color: selected ? Theme.accent.opacity(0.18) : .clear,
+                                    radius: 10, y: 4)
                         }
                         .buttonStyle(.plain)
                         .disabled(isLoadingProject || projectEngine.isRendering)
                         .opacity(isLoadingProject || projectEngine.isRendering ? 0.5 : 1)
                         .accessibilityLabel("Proyek \(url.lastPathComponent), \(fileSizeText(url))")
-                        .accessibilityAddTraits(selectedZipPath == url.path ? [.isSelected] : [])
+                        .accessibilityAddTraits(selected ? [.isSelected] : [])
                     }
                 }
                 if isLoadingProject {
@@ -436,75 +912,122 @@ struct ContentView: View {
             }
 
             if let cfg = projectEngine.config {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(projectName ?? "Proyek")
-                        .font(.subheadline.weight(.medium))
-                    Text("\(cfg.id) · \(cfg.width)×\(cfg.height) · \(cfg.fps) fps")
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(Theme.secondary)
-                    Text("\(cfg.durationInFrames) frame · \(String(format: "%.1f", cfg.durationSeconds)) dtk")
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(Theme.secondary)
-                    if let audio = projectEngine.project?.audioName {
-                        Text("Audio \(audio)")
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(Theme.muted)
-                    } else {
-                        Text("Tanpa audio")
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(Theme.muted)
-                    }
-                    if cfg.durationInFrames > 900 {
-                        Text("Render panjang, perkiraan \(max(1, cfg.durationInFrames / 60))–\(max(2, cfg.durationInFrames / 20)) menit")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.warning)
-                            .padding(.top, 4)
-                        Text("Layar jangan dikunci. Bisa dibatalkan kapan saja")
-                            .font(.caption)
-                            .foregroundStyle(Theme.muted)
-                    }
-                }
-
-                if let wv = projectEngine.previewWebView() {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ProjectPreviewWebView(webView: wv)
-                            .aspectRatio(CGFloat(cfg.width) / CGFloat(cfg.height), contentMode: .fit)
-                            .frame(maxHeight: 420)
-                            .previewFrame()
-                        TimelineTicks()
-                        HStack(spacing: 12) {
-                            Text("f \(Int(scrubFrame))")
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10).fill(Theme.accent)
+                            Image(systemName: "film.fill")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Theme.onPrimary)
+                        }
+                        .frame(width: 40, height: 40)
+                        .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(projectName ?? "Proyek")
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            Text("\(cfg.id) · \(cfg.width)×\(cfg.height) · \(cfg.fps) fps")
                                 .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(Theme.secondary)
-                                .frame(width: 64, alignment: .leading)
-                            Slider(value: $scrubFrame,
-                                   in: 0...Double(max(cfg.durationInFrames - 1, 1)), step: 1)
-                                .disabled(projectEngine.isRendering)
-                                .opacity(projectEngine.isRendering ? 0.4 : 1)
-                                .accessibilityLabel("Frame preview")
-                                .accessibilityValue("Frame \(Int(scrubFrame)) dari \(cfg.durationInFrames)")
-                                .onChange(of: scrubFrame) { _, v in
-                                    guard !projectEngine.isRendering else { return }
-                                    Task { try? await projectEngine.preview(frame: Int(v)) }
-                                }
-                            Text("\(cfg.durationInFrames)")
+                        }
+                        Spacer()
+                        if let audio = projectEngine.project?.audioName {
+                            Label(audio, systemImage: "waveform")
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(Theme.accent)
+                                .lineLimit(1)
+                        } else {
+                            Label("tanpa audio", systemImage: "speaker.slash")
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(Theme.muted)
+                        }
+                    }
+                    if cfg.durationInFrames > 900 {
+                        HStack(spacing: 8) {
+                            Image(systemName: "clock.badge.exclamationmark")
+                                .foregroundStyle(Theme.warning)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Render panjang, perkiraan \(max(1, cfg.durationInFrames / 60))–\(max(2, cfg.durationInFrames / 20)) menit")
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(Theme.warning)
+                                Text("Layar jangan dikunci. Bisa dibatalkan kapan saja")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.muted)
+                            }
+                        }
+                    }
+                }
+                .cardStyle()
+
+                if let wv = projectEngine.previewWebView() {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            SectionLabel(title: "Stage preview")
+                            Spacer()
+                            Text("\(cfg.width)×\(cfg.height)")
                                 .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(Theme.muted)
+                        }
+                        VStack(spacing: 10) {
+                            timelineRuler(fraction: cfg.durationInFrames > 1
+                                ? scrubFrame / Double(cfg.durationInFrames - 1) : 0)
+                            ZStack(alignment: .topLeading) {
+                                ProjectPreviewWebView(webView: wv)
+                                    .aspectRatio(CGFloat(cfg.width) / CGFloat(cfg.height), contentMode: .fit)
+                                    .frame(maxHeight: 420)
+                                    .previewFrame()
+                                cornerMarks
+                                Text(timecode(frame: Int(scrubFrame), fps: cfg.fps))
+                                    .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                                    .foregroundStyle(Theme.onPrimary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Theme.accent.opacity(0.92))
+                                    .clipShape(Capsule())
+                                    .overlay(Capsule().stroke(Color.white.opacity(0.6), lineWidth: 1))
+                                    .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
+                                    .padding(14)
+                            }
+                            HStack(spacing: 12) {
+                                Text("f \(Int(scrubFrame))")
+                                    .font(.system(.caption, design: .monospaced).weight(.semibold))
+                                    .foregroundStyle(Theme.accent)
+                                    .frame(width: 64, alignment: .leading)
+                                Slider(value: $scrubFrame,
+                                       in: 0...Double(max(cfg.durationInFrames - 1, 1)), step: 1)
+                                    .disabled(projectEngine.isRendering)
+                                    .opacity(projectEngine.isRendering ? 0.4 : 1)
+                                    .accessibilityLabel("Frame preview")
+                                    .accessibilityValue("Frame \(Int(scrubFrame)) dari \(cfg.durationInFrames)")
+                                    .onChange(of: scrubFrame) { _, v in
+                                        guard !projectEngine.isRendering else { return }
+                                        Task { try? await projectEngine.preview(frame: Int(v)) }
+                                    }
+                                Text("/ \(cfg.durationInFrames)")
+                                    .font(.system(.caption, design: .monospaced))
+                                    .foregroundStyle(Theme.muted)
+                            }
+                            HStack {
+                                Text(timecode(frame: Int(scrubFrame), fps: cfg.fps))
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(Theme.secondary)
+                                Spacer()
+                                Text("total \(timecode(frame: cfg.durationInFrames, fps: cfg.fps))")
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(Theme.muted)
+                            }
+                            .padding(.horizontal, 4)
+                        }
+                        .padding(12)
+                        .background(.ultraThinMaterial)
+                        .clipShape(RoundedRectangle(cornerRadius: 20))
+                        .overlay(RoundedRectangle(cornerRadius: 20).stroke(Theme.hairline, lineWidth: 1))
+                        .overlay(alignment: .top) {
+                            Rectangle().fill(Theme.topHighlight).frame(height: 1).padding(.horizontal, 20)
                         }
                     }
                 }
 
-                if projectEngine.isRendering {
-                    renderProgress(status: projectEngine.statusText,
-                                   progress: projectEngine.progress) {
-                        projectEngine.cancel()
-                    }
-                } else {
-                    Button { startProjectRender() } label: {
-                        Text("Render jadi video").primaryButton()
-                    }
-                    .buttonStyle(.plain)
-                }
                 if let warning = projectEngine.audioWarning {
                     Text(warning)
                         .font(.caption)
@@ -519,35 +1042,49 @@ struct ContentView: View {
 
     private func renderProgress(status: String, progress: Double,
                                 cancel: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ProgressView(value: progress)
-                .tint(Theme.accent)
-                .accessibilityLabel("Kemajuan render")
-                .accessibilityValue("\(Int(progress * 100)) persen")
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("\(Int(progress * 100))%")
+                    .font(.system(.title, design: .monospaced).weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Merender")
+                        .font(.subheadline.weight(.medium))
+                    Text(status)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
                 if progress < 0.01 {
                     ProgressView().tint(Theme.accent)
                 }
-                Text(status)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.secondary)
-                Spacer()
-                Text("\(Int(progress * 100))%")
-                    .font(.system(.footnote, design: .monospaced))
-                    .foregroundStyle(Theme.accent)
             }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.14))
+                    Capsule().fill(Theme.accent)
+                        .frame(width: max(10, geo.size.width * progress))
+                        .animation(.easeInOut(duration: 0.25), value: progress)
+                }
+            }
+            .frame(height: 10)
+            .accessibilityElement()
+            .accessibilityLabel("Kemajuan render")
+            .accessibilityValue("\(Int(progress * 100)) persen")
+            TimelineTicks()
             Button(role: .destructive, action: cancel) {
-                Text("Batalkan render")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.danger)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(Theme.raised)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .stroke(Theme.hairline, lineWidth: 1)
-                    )
+                HStack(spacing: 8) {
+                    Image(systemName: "xmark.circle.fill")
+                    Text("Batalkan render")
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Theme.danger)
+                .frame(maxWidth: .infinity)
+                .frame(height: 48)
+                .background(.thinMaterial)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.hairline, lineWidth: 1))
             }
             .buttonStyle(.plain)
         }
@@ -601,24 +1138,6 @@ struct ContentView: View {
         }
     }
 
-    private var renderSection: some View {
-        VStack(spacing: 12) {
-            if engine.isRendering {
-                renderProgress(status: engine.statusText,
-                               progress: engine.progress) {
-                    engine.cancel()
-                }
-            } else {
-                Button {
-                    startRender()
-                } label: {
-                    Text("Render jadi video").primaryButton()
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
     private var resultAspect: CGFloat {
         if mode == "zip", let cfg = projectEngine.config {
             return CGFloat(cfg.width) / CGFloat(cfg.height)
@@ -629,10 +1148,17 @@ struct ContentView: View {
     private func resultSection(url: URL) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionLabel(title: "Hasil")
-            VideoPlayer(player: AVPlayer(url: url))
-                .aspectRatio(resultAspect, contentMode: .fit)
-                .frame(maxHeight: 420)
-                .previewFrame()
+            ZStack {
+                VideoPlayer(player: AVPlayer(url: url))
+                    .aspectRatio(resultAspect, contentMode: .fit)
+                    .frame(maxHeight: 420)
+                    .previewFrame()
+                cornerMarks
+            }
+            .padding(12)
+            .background(.ultraThinMaterial)
+            .clipShape(RoundedRectangle(cornerRadius: 20))
+            .overlay(RoundedRectangle(cornerRadius: 20).stroke(Theme.hairline, lineWidth: 1))
             HStack(spacing: 12) {
                 Button {
                     saveToPhotos(url: url)
