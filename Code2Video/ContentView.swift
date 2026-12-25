@@ -11,6 +11,101 @@ struct ResolutionPreset: Identifiable, Hashable {
     let height: Int
 }
 
+// MARK: - Theme (unslop: graphite ramp, satu aksen, chrome tenang)
+
+private enum Theme {
+    static let bg = Color(red: 0.078, green: 0.078, blue: 0.082)        // #141415
+    static let card = Color(red: 0.098, green: 0.098, blue: 0.106)      // #19191b
+    static let raised = Color(red: 0.137, green: 0.137, blue: 0.145)    // #232325
+    static let text = Color(red: 0.929, green: 0.929, blue: 0.929)      // #ededed
+    static let secondary = Color(red: 0.631, green: 0.631, blue: 0.651) // #a1a1a6
+    static let muted = Color(red: 0.522, green: 0.522, blue: 0.545)     // #85858b
+    static let hairline = Color.white.opacity(0.08)
+    // Aksen tunggal: amber redup dari dunia edit bay (lampu tally / marker timeline).
+    // Hanya untuk seleksi, progress, dan angka yang penting.
+    static let accent = Color(red: 0.851, green: 0.643, blue: 0.255)    // #d9a441
+    static let warning = Color(red: 0.780, green: 0.604, blue: 0.310)   // amber toned
+    static let danger = Color(red: 0.898, green: 0.282, blue: 0.302)    // #e5484d
+}
+
+private struct SectionLabel: View {
+    let title: String
+    var body: some View {
+        Text(title)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(Theme.secondary)
+    }
+}
+
+/// Tick marks timeline: tanda khas edit bay di bawah preview/scrub.
+private struct TimelineTicks: View {
+    var body: some View {
+        Canvas { context, size in
+            let step: CGFloat = 12
+            var x: CGFloat = 0
+            var i = 0
+            while x <= size.width {
+                let tall = i % 5 == 0
+                let h: CGFloat = tall ? 8 : 4
+                let rect = CGRect(x: x, y: size.height - h, width: 1, height: h)
+                context.fill(Path(rect), with: .color(Theme.muted.opacity(tall ? 0.55 : 0.30)))
+                x += step
+                i += 1
+            }
+        }
+        .frame(height: 8)
+        .accessibilityHidden(true)
+    }
+}
+
+private extension View {
+    func cardStyle() -> some View {
+        self
+            .padding(16)
+            .background(Theme.card)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16)
+                    .stroke(Theme.hairline, lineWidth: 1)
+            )
+    }
+
+    /// Tombol utama: off-white di atas gelap, teks gelap.
+    func primaryButton() -> some View {
+        self
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(Color(red: 0.078, green: 0.078, blue: 0.082))
+            .frame(maxWidth: .infinity)
+            .frame(height: 48)
+            .background(Theme.text)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    /// Tombol sekunder: permukaan raised + hairline.
+    func secondaryButton() -> some View {
+        self
+            .font(.system(size: 15, weight: .regular))
+            .foregroundStyle(Theme.text)
+            .frame(maxWidth: .infinity)
+            .frame(height: 44)
+            .background(Theme.raised)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(Theme.hairline, lineWidth: 1)
+            )
+    }
+
+    func previewFrame() -> some View {
+        self
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(Theme.hairline, lineWidth: 1)
+            )
+    }
+}
+
 struct ContentView: View {
     @State private var code: String = Examples.all[0].code
     @State private var selectedExample: String = Examples.all[0].id
@@ -42,7 +137,8 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 24) {
+                    header
                     Picker("Mode", selection: $mode) {
                         Text("Kode").tag("kode")
                         Text("Proyek ZIP").tag("zip")
@@ -62,10 +158,15 @@ struct ContentView: View {
                         helpSection
                     }
                 }
-                .padding(16)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
             }
-            .background(Color.black.ignoresSafeArea())
-            .navigationTitle("Code2Video 0.0.6 beta")
+            .background(Theme.bg.ignoresSafeArea())
+            .foregroundStyle(Theme.text)
+            .tint(Theme.accent)
+            .preferredColorScheme(.dark)
+            .navigationTitle("Code2Video")
+            .navigationBarTitleDisplayMode(.inline)
             .alert("Render gagal", isPresented: Binding(
                 get: { errorMessage != nil },
                 set: { if !$0 { errorMessage = nil } }
@@ -95,11 +196,23 @@ struct ContentView: View {
         }
     }
 
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("Code2Video")
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(Theme.text)
+            Text("0.0.7 beta")
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(Theme.muted)
+            Spacer()
+        }
+    }
+
     // MARK: - Sections
 
     private var examplePicker: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Contoh").font(.headline)
+            SectionLabel(title: "Contoh")
             Picker("Contoh", selection: $selectedExample) {
                 ForEach(Examples.all) { example in
                     Text(example.name).tag(example.id)
@@ -119,39 +232,43 @@ struct ContentView: View {
     private var previewSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Preview").font(.headline)
+                SectionLabel(title: "Preview")
                 Spacer()
+                Text("\(resolution.width)×\(resolution.height)")
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(Theme.muted)
                 Button {
                     previewToken += 1
                 } label: {
-                    Label("Muat ulang", systemImage: "arrow.clockwise")
-                        .font(.subheadline)
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Theme.secondary)
+                        .frame(width: 32, height: 32)
                 }
+                .accessibilityLabel("Muat ulang preview")
             }
             PreviewWebView(html: previewHTML(), token: previewToken)
                 .aspectRatio(CGFloat(resolution.width) / CGFloat(resolution.height), contentMode: .fit)
                 .frame(maxHeight: 420)
-                .clipShape(RoundedRectangle(cornerRadius: 18))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18)
-                        .stroke(Color.white.opacity(0.14), lineWidth: 1)
-                )
+                .previewFrame()
+            TimelineTicks()
         }
     }
 
     private var editorSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Kode HTML + JS").font(.headline)
+            SectionLabel(title: "Kode HTML + JS")
             TextEditor(text: $code)
                 .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(Theme.text)
                 .frame(minHeight: 260)
                 .scrollContentBackground(.hidden)
-                .padding(8)
-                .background(.ultraThinMaterial)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .padding(12)
+                .background(Theme.card)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 16)
-                        .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(Theme.hairline, lineWidth: 1)
                 )
                 .onChange(of: code) { _, _ in
                     if selectedExample != "custom",
@@ -159,27 +276,29 @@ struct ContentView: View {
                         selectedExample = "custom"
                     }
                 }
-            Text("Tekan \"Muat ulang\" di preview setelah mengubah kode.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            Text("Pencet ikon muat ulang di preview setelah mengubah kode")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.muted)
         }
     }
 
     private var settingsSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Pengaturan render").font(.headline)
+        VStack(alignment: .leading, spacing: 16) {
+            SectionLabel(title: "Pengaturan render")
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Durasi")
+                    Text("Durasi").font(.system(size: 15))
                     Spacer()
-                    Text("\(Int(duration)) detik").foregroundStyle(.secondary)
+                    Text("\(Int(duration)) dtk")
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(Theme.secondary)
                 }
                 Slider(value: $duration, in: 1...60, step: 1)
             }
 
             HStack {
-                Text("FPS")
+                Text("FPS").font(.system(size: 15))
                 Spacer()
                 Picker("FPS", selection: $fps) {
                     Text("24").tag(24)
@@ -191,7 +310,7 @@ struct ContentView: View {
             }
 
             HStack {
-                Text("Resolusi")
+                Text("Resolusi").font(.system(size: 15))
                 Spacer()
                 Picker("Resolusi", selection: $resolution) {
                     ForEach(Self.presets) { preset in
@@ -201,115 +320,194 @@ struct ContentView: View {
                 .pickerStyle(.menu)
             }
 
-            Text("Total \(Int(duration) * fps) frame · MP4 H.264 · tanpa audio (v1)")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            Text("\(Int(duration) * fps) frame · MP4 H.264 · tanpa audio")
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(Theme.muted)
         }
-        .padding(14)
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .cardStyle()
     }
 
     // MARK: - Proyek ZIP
 
     private var projectSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Proyek Remotion (ZIP)").font(.headline)
-            Text("Pindahkan file .zip proyek ke folder Code2Video (Files > On My iPhone > Code2Video), lalu pencet namanya di bawah. Proyek canvas 2D dan three.js/WebGL didukung.")
-                .font(.footnote).foregroundStyle(.secondary)
-            HStack {
-                Text("ZIP di folder Code2Video").font(.subheadline.bold())
-                Spacer()
-                Button { refreshFolderZips() } label: {
-                    Label("Muat ulang", systemImage: "arrow.clockwise").font(.subheadline)
-                }
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                SectionLabel(title: "Proyek Remotion")
+                Text("Pindahkan .zip ke Files > On My iPhone > Code2Video, lalu pencet namanya")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.muted)
             }
-            if folderZips.isEmpty {
-                Text("Belum ada .zip terdeteksi. Pindahkan zip ke Files > On My iPhone > Code2Video, lalu pencet Muat ulang.")
-                    .font(.footnote).foregroundStyle(.orange)
-            } else {
-                ForEach(folderZips, id: \.path) { url in
-                    Button { handleZipPick(.success(url)) } label: {
-                        HStack {
-                            Image(systemName: "doc.zipper")
-                            Text(url.lastPathComponent).lineLimit(1)
-                            Spacer()
-                            Text(fileSizeText(url)).font(.footnote).foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity).padding(.vertical, 8)
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Di folder Code2Video")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.secondary)
+                    Spacer()
+                    Button { refreshFolderZips() } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 14))
+                            .foregroundStyle(Theme.secondary)
+                            .frame(width: 32, height: 32)
                     }
-                    .buttonStyle(.bordered).tint(.cyan)
+                    .accessibilityLabel("Muat ulang daftar ZIP")
                 }
+                if folderZips.isEmpty {
+                    Text("Belum ada .zip terdeteksi")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.warning)
+                    Text("Pindahkan zip ke folder Code2Video, lalu muat ulang")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.muted)
+                } else {
+                    ForEach(folderZips, id: \.path) { url in
+                        Button { handleZipPick(.success(url)) } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "doc.zipper")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(Theme.muted)
+                                    .frame(width: 20)
+                                Text(url.lastPathComponent)
+                                    .font(.system(size: 14))
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(fileSizeText(url))
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(Theme.muted)
+                            }
+                            .padding(.horizontal, 12)
+                            .frame(height: 44)
+                            .background(Theme.raised)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .stroke(Theme.hairline, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                Button {
+                    showZipPicker = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 14))
+                            .foregroundStyle(Theme.secondary)
+                        Text("Pilih lewat Files")
+                    }
+                    .secondaryButton()
+                }
+                .buttonStyle(.plain)
             }
-            Button {
-                showZipPicker = true
-            } label: {
-                Label("Atau pilih lewat Files", systemImage: "folder")
-                    .frame(maxWidth: .infinity).padding(.vertical, 8)
-            }
-            .buttonStyle(.bordered)
 
             if let cfg = projectEngine.config {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(projectName ?? "Proyek").font(.subheadline.bold())
-                    Text("Komposisi \(cfg.id) · \(cfg.width)×\(cfg.height) · \(cfg.fps) fps")
-                    Text("\(cfg.durationInFrames) frame · \(String(format: "%.1f", cfg.durationSeconds)) detik")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(projectName ?? "Proyek")
+                        .font(.system(size: 15, weight: .medium))
+                    Text("\(cfg.id) · \(cfg.width)×\(cfg.height) · \(cfg.fps) fps")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(Theme.secondary)
+                    Text("\(cfg.durationInFrames) frame · \(String(format: "%.1f", cfg.durationSeconds)) dtk")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(Theme.secondary)
                     if let audio = projectEngine.project?.audioName {
-                        Text("Audio: \(audio) (di-mux ke MP4)")
+                        Text("Audio \(audio)")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(Theme.muted)
                     } else {
-                        Text("Tanpa audio di public/")
+                        Text("Tanpa audio")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(Theme.muted)
                     }
                     if cfg.durationInFrames > 900 {
-                        Text("Render panjang: \(cfg.durationInFrames) frame satu per satu di HP bisa makan waktu lama (perkiraan kasar \(max(1, cfg.durationInFrames / 60))–\(max(2, cfg.durationInFrames / 20)) menit). Layar jangan dikunci; bisa dibatalkan kapan saja.")
-                            .foregroundStyle(.orange)
+                        Text("Render panjang, perkiraan \(max(1, cfg.durationInFrames / 60))–\(max(2, cfg.durationInFrames / 20)) menit")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.warning)
+                            .padding(.top, 4)
+                        Text("Layar jangan dikunci. Bisa dibatalkan kapan saja")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.muted)
                     }
                 }
-                .font(.subheadline).foregroundStyle(.secondary)
 
                 if let wv = projectEngine.previewWebView() {
-                    ProjectPreviewWebView(webView: wv)
-                        .aspectRatio(CGFloat(cfg.width) / CGFloat(cfg.height), contentMode: .fit)
-                        .frame(maxHeight: 420)
-                        .clipShape(RoundedRectangle(cornerRadius: 18))
-                        .overlay(RoundedRectangle(cornerRadius: 18)
-                            .stroke(Color.white.opacity(0.14), lineWidth: 1))
-                    HStack {
-                        Text("Frame \(Int(scrubFrame))").font(.footnote.monospacedDigit())
-                        Slider(value: $scrubFrame,
-                               in: 0...Double(max(cfg.durationInFrames - 1, 1)), step: 1)
-                            .disabled(projectEngine.isRendering)
-                            .onChange(of: scrubFrame) { _, v in
-                                guard !projectEngine.isRendering else { return }
-                                Task { try? await projectEngine.preview(frame: Int(v)) }
-                            }
+                    VStack(alignment: .leading, spacing: 8) {
+                        ProjectPreviewWebView(webView: wv)
+                            .aspectRatio(CGFloat(cfg.width) / CGFloat(cfg.height), contentMode: .fit)
+                            .frame(maxHeight: 420)
+                            .previewFrame()
+                        TimelineTicks()
+                        HStack(spacing: 12) {
+                            Text("f \(Int(scrubFrame))")
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(Theme.secondary)
+                                .frame(width: 64, alignment: .leading)
+                            Slider(value: $scrubFrame,
+                                   in: 0...Double(max(cfg.durationInFrames - 1, 1)), step: 1)
+                                .disabled(projectEngine.isRendering)
+                                .onChange(of: scrubFrame) { _, v in
+                                    guard !projectEngine.isRendering else { return }
+                                    Task { try? await projectEngine.preview(frame: Int(v)) }
+                                }
+                            Text("\(cfg.durationInFrames)")
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(Theme.muted)
+                        }
                     }
                 }
 
                 if projectEngine.isRendering {
-                    ProgressView(value: projectEngine.progress).tint(.cyan)
-                    HStack {
-                        Text(projectEngine.statusText).font(.subheadline).foregroundStyle(.secondary)
-                        Spacer()
-                        Text("\(Int(projectEngine.progress * 100))%").font(.subheadline.monospacedDigit())
+                    renderProgress(status: projectEngine.statusText,
+                                   progress: projectEngine.progress) {
+                        projectEngine.cancel()
                     }
-                    Button(role: .destructive) { projectEngine.cancel() } label: {
-                        Label("Batalkan render", systemImage: "xmark.circle.fill")
-                            .frame(maxWidth: .infinity).padding(.vertical, 6)
-                    }.buttonStyle(.bordered)
                 } else {
                     Button { startProjectRender() } label: {
-                        Label("Render proyek jadi video", systemImage: "film.fill")
-                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
+                        Text("Render jadi video").primaryButton()
                     }
-                    .buttonStyle(.borderedProminent).tint(.cyan).foregroundStyle(.black)
+                    .buttonStyle(.plain)
                 }
                 if let warning = projectEngine.audioWarning {
-                    Text(warning).font(.footnote).foregroundStyle(.orange)
+                    Text(warning)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.warning)
                 }
                 if let url = projectResultURL {
                     resultSection(url: url)
                 }
             }
+        }
+    }
+
+    private func renderProgress(status: String, progress: Double,
+                                cancel: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ProgressView(value: progress)
+                .tint(Theme.accent)
+            HStack {
+                Text(status)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.secondary)
+                Spacer()
+                Text("\(Int(progress * 100))%")
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundStyle(Theme.accent)
+            }
+            Button(role: .destructive, action: cancel) {
+                Text("Batalkan render")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Theme.danger)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(Theme.raised)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(Theme.hairline, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
         }
     }
 
@@ -361,36 +559,17 @@ struct ContentView: View {
     private var renderSection: some View {
         VStack(spacing: 12) {
             if engine.isRendering {
-                ProgressView(value: engine.progress)
-                    .tint(.cyan)
-                HStack {
-                    Text(engine.statusText)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text("\(Int(engine.progress * 100))%")
-                        .font(.subheadline.monospacedDigit())
-                }
-                Button(role: .destructive) {
+                renderProgress(status: engine.statusText,
+                               progress: engine.progress) {
                     engine.cancel()
-                } label: {
-                    Label("Batalkan render", systemImage: "xmark.circle.fill")
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
                 }
-                .buttonStyle(.bordered)
             } else {
                 Button {
                     startRender()
                 } label: {
-                    Label("Render jadi video", systemImage: "film.fill")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                    Text("Render jadi video").primaryButton()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.cyan)
-                .foregroundStyle(.black)
+                .buttonStyle(.plain)
             }
         }
     }
@@ -404,49 +583,44 @@ struct ContentView: View {
 
     private func resultSection(url: URL) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Hasil").font(.headline)
+            SectionLabel(title: "Hasil")
             VideoPlayer(player: AVPlayer(url: url))
                 .aspectRatio(resultAspect, contentMode: .fit)
                 .frame(maxHeight: 420)
-                .clipShape(RoundedRectangle(cornerRadius: 18))
+                .previewFrame()
             HStack(spacing: 12) {
                 Button {
                     saveToPhotos(url: url)
                 } label: {
-                    Label("Simpan ke Foto", systemImage: "photo.badge.arrow.down")
-                        .frame(maxWidth: .infinity)
+                    Text("Simpan ke Foto").primaryButton()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
-                .foregroundStyle(.black)
+                .buttonStyle(.plain)
 
                 Button {
                     showShare = true
                 } label: {
-                    Label("Bagikan", systemImage: "square.and.arrow.up")
-                        .frame(maxWidth: .infinity)
+                    Text("Bagikan").secondaryButton()
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.plain)
             }
         }
     }
 
     private var helpSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Cara menulis kode").font(.headline)
+            SectionLabel(title: "Cara menulis kode")
             Text("""
-            • Kode adalah dokumen HTML lengkap dengan <canvas id="c"></canvas>.
-            • Definisikan fungsi renderFrame(t, frame, fps). t = waktu dalam detik.
-            • Gambar hanya berdasarkan t (jangan pakai Math.random() tanpa seed, jangan pakai Date.now()), supaya tiap frame deterministik.
-            • Ukuran canvas diatur app sesuai resolusi pilihan; baca c.width dan c.height di dalam renderFrame.
-            • v1 belum ada audio. Tambahkan musik/suara di editor video lain setelah render.
+            • Dokumen HTML lengkap dengan <canvas id="c"></canvas>
+            • Definisikan renderFrame(t, frame, fps), t dalam detik
+            • Gambar hanya dari t, tanpa Math.random() tanpa seed atau Date.now()
+            • Ukuran canvas diatur app, baca c.width dan c.height
+            • Mode kode tanpa audio, tambahkan di editor lain
             """)
-            .font(.footnote)
-            .foregroundStyle(.secondary)
+            .font(.system(size: 13))
+            .foregroundStyle(Theme.secondary)
+            .lineSpacing(4)
         }
-        .padding(14)
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .cardStyle()
     }
 
     // MARK: - Actions
