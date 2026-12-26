@@ -184,6 +184,7 @@ final class ProjectEngine: ObservableObject {
         writer.startSession(atSourceTime: .zero)
 
         let total = cfg.durationInFrames
+        var pending: (Int, Task<CVPixelBuffer?, Never>)?
         var lastUIUpdate = Date.distantPast
         var lastYield = Date()
         for i in 0..<total {
@@ -227,32 +228,41 @@ final class ProjectEngine: ObservableObject {
                 }
                 try? await Task.sleep(nanoseconds: 5_000_000)
             }
-            // Decode JPEG + gambar ke pixel buffer 1080x1920 itu berat:
-            // kerjakan di background supaya main thread tetap responsif.
-            // Append tetap serial (di-await per frame).
+            // Pipeline konversi: frame ini dikonversi di background
+            // (Hybrid: genap Metal, ganjil CPU, paralel antar-frame),
+            // frame sebelumnya di-append sekarang — urutan dijaga.
             let frameIndex = i
-            let appendError: String? = await Task.detached(priority: .userInitiated) {
-                autoreleasepool { () -> String? in
+            let pool = adaptor.pixelBufferPool
+            let conversion = Task.detached(priority: .userInitiated) { () -> CVPixelBuffer? in
+                autoreleasepool {
                     guard let comma = dataURL.firstIndex(of: ","),
-                          let jpeg = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])),
-                          let buffer = MetalFrameConverter.shared.pixelBuffer(
-                              fromImageData: jpeg, width: cfg.width, height: cfg.height,
-                              pool: adaptor.pixelBufferPool)
-                    else {
-                        return "frame \(frameIndex) gagal dibaca (dataURL \(dataURL.count) char, awal: \(dataURL.prefix(60)))"
-                    }
-                    let time = CMTime(value: CMTimeValue(frameIndex),
-                                      timescale: CMTimeScale(cfg.fps))
-                    if !adaptor.append(buffer, withPresentationTime: time) {
-                        return writer.error?.localizedDescription ?? "append frame gagal"
-                    }
-                    return nil
+                          let jpeg = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...]))
+                    else { return nil }
+                    return MetalFrameConverter.shared.pixelBuffer(
+                        fromImageData: jpeg, width: cfg.width, height: cfg.height,
+                        pool: pool, frameIndex: frameIndex)
                 }
-            }.value
-            if let appendError {
-                writer.cancelWriting()
-                throw RenderError.writerFailed(appendError)
             }
+            if let pending {
+                while !videoInput.isReadyForMoreMediaData {
+                    if cancelRequested {
+                        writer.cancelWriting()
+                        throw RenderError.cancelled
+                    }
+                    try? await Task.sleep(nanoseconds: 5_000_000)
+                }
+                guard let buffer = await pending.1.value else {
+                    writer.cancelWriting()
+                    throw RenderError.writerFailed("frame \(pending.0) gagal dibaca")
+                }
+                let time = CMTime(value: CMTimeValue(pending.0),
+                                  timescale: CMTimeScale(cfg.fps))
+                if !adaptor.append(buffer, withPresentationTime: time) {
+                    writer.cancelWriting()
+                    throw RenderError.writerFailed(writer.error?.localizedDescription ?? "append frame gagal")
+                }
+            }
+            pending = (frameIndex, conversion)
             // Update UI di-throttle 250ms: @Published tiap frame bikin
             // SwiftUI re-render terus dan sentuhan terasa macet.
             let now = Date()
@@ -269,6 +279,21 @@ final class ProjectEngine: ObservableObject {
             }
         }
 
+        if let pending {
+            while !videoInput.isReadyForMoreMediaData {
+                try? await Task.sleep(nanoseconds: 5_000_000)
+            }
+            guard let buffer = await pending.1.value else {
+                writer.cancelWriting()
+                throw RenderError.writerFailed("frame \(pending.0) gagal dibaca")
+            }
+            let time = CMTime(value: CMTimeValue(pending.0),
+                              timescale: CMTimeScale(cfg.fps))
+            if !adaptor.append(buffer, withPresentationTime: time) {
+                writer.cancelWriting()
+                throw RenderError.writerFailed(writer.error?.localizedDescription ?? "append frame gagal")
+            }
+        }
         statusText = "Menyelesaikan file…"
         videoInput.markAsFinished()
         await writer.finishWriting()
