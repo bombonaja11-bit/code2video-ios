@@ -3,6 +3,16 @@
 All notable changes to Code2Video are recorded here.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.4 beta] — 2026-12-26
+
+- Settings menu (gear): language + render engine moved off the main
+  screen. iOS: Metal / Standard / Hybrid (unstable). Android: GPU /
+  Standard / Hybrid (unstable), with GPU family detection
+  (Adreno/PowerVR/Mali/Xclipse/…). Hybrid converts frames in parallel
+  (GPU + CPU lanes) with ordered append; labelled unstable.
+- Fix: object-type array annotation ({...}[]) no longer breaks the
+  bundle; Rust core statically linked on iOS again.
+
 ## [0.1.3 beta] — 2026-12-25
 
 - In-app language switcher: Bahasa Indonesia (default) and English,
