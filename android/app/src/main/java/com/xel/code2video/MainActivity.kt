@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -176,10 +177,10 @@ private fun StatTile(label: String, value: String, modifier: Modifier = Modifier
 @Composable
 private fun CornerMarks(modifier: Modifier = Modifier) {
     Canvas(modifier) {
-        val len = 26.dp.toPx()
-        val inset = 12.dp.toPx()
-        val stroke = Stroke(width = 2.5.dp.toPx())
-        val color = Color.White.copy(alpha = 0.75f)
+        val len = 18.dp.toPx()
+        val inset = 8.dp.toPx()
+        val stroke = Stroke(width = 2.dp.toPx())
+        val color = Amber.copy(alpha = 0.75f)
         val corners = listOf(
             Offset(inset, inset) to Offset(1f, 1f),
             Offset(size.width - inset, inset) to Offset(-1f, 1f),
@@ -191,6 +192,142 @@ private fun CornerMarks(modifier: Modifier = Modifier) {
             drawLine(color, origin, Offset(origin.x, origin.y + len * dir.y), stroke.width)
         }
     }
+}
+
+
+/** Timecode mm:ss.d seperti iOS. */
+private fun timecode(frame: Int, fps: Int): String {
+    val total = if (fps > 0) frame.toDouble() / fps else 0.0
+    val m = (total / 60).toInt()
+    val sec = total - m * 60
+    return String.format(java.util.Locale.US, "%02d:%04.1f", m, sec)
+}
+
+/** Ruler timeline dengan playhead amber di posisi scrub (cerminan iOS). */
+@Composable
+private fun TimelineRuler(fraction: Float) {
+    Canvas(Modifier.fillMaxWidth().height(16.dp)) {
+        val tickColor = Color.White.copy(alpha = 0.35f)
+        val ticks = 40
+        for (i in 0..ticks) {
+            val x = size.width * i / ticks
+            val h = if (i % 5 == 0) 12.dp.toPx() else 7.dp.toPx()
+            drawLine(tickColor, Offset(x, size.height - h), Offset(x, size.height), 1.dp.toPx())
+        }
+        val x = (size.width * fraction.coerceIn(0f, 1f)).coerceIn(0f, size.width - 2.dp.toPx())
+        drawRect(Amber, Offset(x, 0f), Size(2.dp.toPx(), 16.dp.toPx()))
+        drawCircle(Amber, 4.dp.toPx(), Offset(x + 1.dp.toPx(), 4.dp.toPx()))
+    }
+}
+
+/** Chip amber di sudut stage (timecode / LIVE). */
+@Composable
+private fun StageChip(text: String) {
+    Text(
+        text, color = OnPrimary, fontFamily = FontFamily.Monospace,
+        fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.clip(CircleShape).background(Amber.copy(alpha = 0.92f))
+            .border(1.dp, Color.White.copy(alpha = 0.6f), CircleShape)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    )
+}
+
+/**
+ * Stage preview bersama mode Kode + ZIP, cerminan iOS: panel kaca
+ * radius 20, ruler, kotak stage radius 16 aspek persis komposisi
+ * (tinggi maks 560dp, di tengah), corner marks, chip sudut kiri atas.
+ * [footer] diisi slider scrub (ZIP) atau baris frame/waktu (Kode).
+ */
+@Composable
+private fun StagePreview(
+    aspect: Float,
+    chip: String,
+    fraction: Float,
+    headerRight: String,
+    onReload: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+    footer: @Composable () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            SectionLabel("Stage preview")
+            Spacer(Modifier.weight(1f))
+            Text(headerRight, color = Muted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+            if (onReload != null) {
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    Modifier.size(36.dp).glass(18.dp, 8.dp).clickable { onReload() },
+                    contentAlignment = Alignment.Center,
+                ) { Text("↻", color = Secondary, fontSize = 16.sp) }
+            }
+        }
+        Column(
+            Modifier.fillMaxWidth().glass(20.dp).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            TimelineRuler(fraction)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val stageWidth = minOf(maxWidth, 560.dp * aspect)
+                Box(
+                    Modifier.width(stageWidth).aspectRatio(aspect).align(Alignment.Center)
+                        .shadow(16.dp, RoundedCornerShape(16.dp), clip = false, spotColor = Color.Black.copy(alpha = 0.4f))
+                        .clip(RoundedCornerShape(16.dp)).background(Color.Black)
+                        .border(1.dp, GlassStroke, RoundedCornerShape(16.dp)),
+                ) {
+                    content()
+                    CornerMarks(Modifier.fillMaxSize())
+                    Box(Modifier.align(Alignment.TopStart).padding(14.dp)) { StageChip(chip) }
+                }
+            }
+            footer()
+        }
+    }
+}
+
+/** Attach WebView engine ke stage; lepas dari parent lama dulu. */
+@Composable
+private fun EngineView(engine: WebEngine) {
+    AndroidView(
+        factory = {
+            val wv = engine.webView()
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv
+        },
+        modifier = Modifier.fillMaxSize(),
+    )
+}
+
+/** HTML preview live mode Kode: loop rAF renderFrame, lapor frame via bridge. */
+private fun codePreviewHtml(code: String): String {
+    val headFix = """
+        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+        <style>html,body{margin:0!important;padding:0!important;width:100%;height:100%;overflow:hidden}
+        canvas#c{width:100%!important;height:100%!important;display:block}</style>
+    """.trimIndent()
+    val script = """
+        <script>(function(){
+          var c=document.getElementById('c');
+          if(!c||typeof renderFrame!=='function')return;
+          c.width=540;c.height=960;
+          var start=performance.now(),lastFrame=-1;
+          function loop(now){
+            if(!window.__c2vPaused){
+              var t=((now-start)/1000)%5;
+              var frame=Math.floor(t*30);
+              try{renderFrame(t,frame,30);}catch(e){}
+              if(frame!==lastFrame){lastFrame=frame;
+                try{C2VFrame.frame(frame);}catch(e){}}
+            } else { start=now-(lastFrame<0?0:lastFrame/30*1000); }
+            requestAnimationFrame(loop);
+          }
+          requestAnimationFrame(loop);
+        })();</script>
+    """.trimIndent()
+    var html = code
+    val headIdx = html.indexOf("</head>", ignoreCase = true)
+    html = if (headIdx >= 0) html.substring(0, headIdx) + headFix + html.substring(headIdx) else headFix + html
+    val bodyIdx = html.indexOf("</body>", ignoreCase = true)
+    return if (bodyIdx >= 0) html.substring(0, bodyIdx) + script + html.substring(bodyIdx) else html + script
 }
 
 /** Tombol utama: kaca amber gradien + sheen + tepi specular terang. */
@@ -298,9 +435,26 @@ private fun App() {
     var result by remember { mutableStateOf<File?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
     var code by remember { mutableStateOf("") }
+    var codeEngine by remember { mutableStateOf<WebEngine?>(null) }
+    var codeFrame by remember { mutableIntStateOf(0) }
+    var previewToken by remember { mutableIntStateOf(0) }
+    var scrubPending by remember { mutableIntStateOf(-1) }
+    var scrubBusy by remember { mutableStateOf(false) }
     var exampleIdx by remember { mutableIntStateOf(0) }
     val examples = remember { runCatching { (0 until RustBridge.exampleCount()).map { RustBridge.exampleName(it) } }.getOrDefault(emptyList()) }
     LaunchedEffect(Unit) { if (code.isEmpty() && examples.isNotEmpty()) code = runCatching { RustBridge.exampleHtml(0) }.getOrDefault("") }
+
+    LaunchedEffect(mode, previewToken, code.isEmpty()) {
+        if (mode != 1 || code.isEmpty()) return@LaunchedEffect
+        val e = codeEngine ?: WebEngine(ctx, hardwareLayer = renderMode != RenderMode.STANDARD)
+            .also { eng -> eng.addFrameBridge { f -> codeFrame = f }; codeEngine = eng }
+        runCatching { RenderEngine.loadCodePreview(e, codePreviewHtml(code)) }
+    }
+    LaunchedEffect(mode, progress >= 0f) {
+        codeEngine?.let { e ->
+            runCatching { RenderEngine.setPreviewPaused(e, mode != 1 || progress >= 0f) }
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -314,6 +468,7 @@ private fun App() {
                 val e = engine ?: WebEngine(ctx, hardwareLayer = renderMode != RenderMode.STANDARD).also { engine = it }
                 config = RenderEngine.loadProject(ctx, e, p)
                 status = "${p.name} · ${config!!.width}×${config!!.height} · ${config!!.fps} fps · ${config!!.durationInFrames} frame"
+                runCatching { RenderEngine.previewFrame(e, 0) }
             } catch (ex: Exception) { status = ex.message ?: "Error" }
         }
     }
@@ -405,32 +560,71 @@ private fun App() {
                         modifier = Modifier.fillMaxWidth(),
                     ) { picker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
                     if (config != null) {
-                        SectionLabel(t("Stage preview", "Preview stage"))
-                        Box(
-                            Modifier.fillMaxWidth().aspectRatio(9f / 16f)
-                                .shadow(16.dp, RoundedCornerShape(16.dp), clip = false, spotColor = Color.Black.copy(alpha = 0.4f))
-                                .clip(RoundedCornerShape(16.dp)).background(Color.Black)
-                                .border(1.dp, GlassStroke, RoundedCornerShape(16.dp)),
-                        ) {
-                            AndroidView(factory = { engine!!.webView() }, modifier = Modifier.fillMaxSize())
-                            CornerMarks(Modifier.fillMaxSize())
-                            Text(
-                                "f ${frame.toInt()} / ${config!!.durationInFrames}",
-                                color = Ink, fontFamily = FontFamily.Monospace, fontSize = 11.sp,
-                                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)
-                                    .clip(CircleShape).background(Color.Black.copy(alpha = 0.45f))
-                                    .border(1.dp, Hairline, CircleShape)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
-                        }
-                        Slider(
-                            value = frame,
-                            onValueChange = { frame = it; scope.launch { runCatching { RenderEngine.previewFrame(engine!!, it.toInt()) } } },
-                            valueRange = 0f..maxOf(1, (config!!.durationInFrames - 1)).toFloat(),
-                            colors = SliderDefaults.colors(
-                                thumbColor = Amber, activeTrackColor = Amber,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.18f),
-                            ),
+                        val cfg = config!!
+                        StagePreview(
+                            aspect = cfg.width.toFloat() / cfg.height.toFloat(),
+                            chip = timecode(frame.toInt(), cfg.fps),
+                            fraction = if (cfg.durationInFrames > 1) frame / (cfg.durationInFrames - 1) else 0f,
+                            headerRight = "${cfg.width}×${cfg.height}",
+                            content = {
+                            EngineView(engine!!)
+                        },
+                        footer = {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text(
+                                        "f ${frame.toInt()}", color = Amber,
+                                        fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.width(64.dp),
+                                    )
+                                    Slider(
+                                        value = frame,
+                                        onValueChange = { v ->
+                                            frame = v
+                                            // Conflation: scrub cepat tidak menumpuk eval;
+                                            // hanya frame terakhir yang dikejar.
+                                            scrubPending = v.toInt()
+                                            if (!scrubBusy) {
+                                                scrubBusy = true
+                                                scope.launch {
+                                                    var shown = -1
+                                                    while (scrubPending != shown) {
+                                                        val target = scrubPending
+                                                        runCatching { RenderEngine.previewFrame(engine!!, target) }
+                                                        shown = target
+                                                    }
+                                                    scrubBusy = false
+                                                }
+                                            }
+                                        },
+                                        valueRange = 0f..maxOf(1, cfg.durationInFrames - 1).toFloat(),
+                                        steps = maxOf(0, cfg.durationInFrames - 2),
+                                        enabled = progress < 0f,
+                                        modifier = Modifier.weight(1f),
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = Amber, activeTrackColor = Amber,
+                                            inactiveTrackColor = Color.White.copy(alpha = 0.18f),
+                                        ),
+                                    )
+                                    Text(
+                                        "/ ${cfg.durationInFrames}", color = Muted,
+                                        fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+                                    )
+                                }
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                                    Text(
+                                        timecode(frame.toInt(), cfg.fps), color = Secondary,
+                                        fontFamily = FontFamily.Monospace, fontSize = 11.sp,
+                                    )
+                                    Spacer(Modifier.weight(1f))
+                                    Text(
+                                        t("total ", "total ") + timecode(cfg.durationInFrames, cfg.fps),
+                                        color = Muted, fontFamily = FontFamily.Monospace, fontSize = 11.sp,
+                                    )
+                                }
+                            }
+                        },
                         )
                     } else {
                         Column(
@@ -451,6 +645,33 @@ private fun App() {
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StagePreview(
+                        aspect = 1080f / 1920f,
+                        chip = "LIVE",
+                        fraction = codeFrame / 150f,
+                        headerRight = "1080×1920 · 30 fps",
+                        onReload = { previewToken += 1 },
+                        content = {
+                        if (codeEngine != null) {
+                            EngineView(codeEngine!!)
+                        } else {
+                            Box(Modifier.fillMaxSize().background(Color.Black))
+                        }
+                    },
+                    footer = {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                            Text(
+                                "f $codeFrame / 150", color = Secondary,
+                                fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                timecode(codeFrame, 30) + " · loop 5 " + t("dtk", "s"),
+                                color = Muted, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+                            )
+                        }
+                    },
+                    )
                     SectionLabel(t("Contoh", "Examples"))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         examples.forEachIndexed { i, name ->
@@ -468,6 +689,7 @@ private fun App() {
                                     .clickable {
                                         exampleIdx = i
                                         code = runCatching { RustBridge.exampleHtml(i) }.getOrDefault(code)
+                                        previewToken += 1
                                     }
                                     .padding(horizontal = 14.dp, vertical = 9.dp),
                             ) {
@@ -492,8 +714,9 @@ private fun App() {
                         )
                     }
                     Text(
-                        t("1080×1920 · 30 fps · 5 dtk", "1080×1920 · 30 fps · 5 s"),
-                        color = Muted, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+                        t("Pencet ikon muat ulang di stage setelah mengubah kode",
+                            "Tap the reload icon on the stage after editing code"),
+                        color = Muted, fontSize = 12.sp,
                     )
                 }
             }
@@ -601,6 +824,7 @@ private fun App() {
                             renderMode = value
                             RenderPrefs.saveMode(ctx, value)
                             engine?.setHardwareLayer(value != RenderMode.STANDARD)
+                            codeEngine?.setHardwareLayer(value != RenderMode.STANDARD)
                         }
                         if (renderMode == RenderMode.HYBRID) {
                             Text(

@@ -70,6 +70,18 @@ object RenderEngine {
         }
     }
 
+    /** Muat HTML preview live mode Kode ke engine preview khusus. */
+    suspend fun loadCodePreview(engine: WebEngine, html: String) {
+        withContext(Dispatchers.Main) { engine.load(html) }
+    }
+
+    /** Jeda/lanjut loop preview kode (saat render/mode lain aktif). */
+    suspend fun setPreviewPaused(engine: WebEngine, paused: Boolean) {
+        withContext(Dispatchers.Main) {
+            engine.eval("window.__c2vPaused=" + if (paused) "true" else "false")
+        }
+    }
+
     /** Tampilkan satu frame proyek di preview (tanpa capture). */
     suspend fun previewFrame(engine: WebEngine, frame: Int) {
         val result = withContext(Dispatchers.Main) {

@@ -4,7 +4,9 @@ import android.content.Context
 import android.graphics.Color
 import android.os.Looper
 import android.view.View
+import android.os.Handler
 import android.view.ViewGroup
+import android.webkit.JavascriptInterface
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -73,6 +75,22 @@ class WebEngine(context: Context, hardwareLayer: Boolean = true) {
 
     /** WebView mentah, untuk di-attach sebagai preview oleh UI. */
     fun webView(): WebView = webView
+
+    /**
+     * Bridge `C2VFrame.frame(n)` untuk preview live mode Kode:
+     * halaman melapor frame loop yang sedang tampil. Callback
+     * selalu dipanggil di main thread.
+     */
+    fun addFrameBridge(onFrame: (Int) -> Unit) {
+        checkMainThread("addFrameBridge")
+        val handler = Handler(Looper.getMainLooper())
+        webView.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun frame(value: Int) {
+                handler.post { onFrame(value) }
+            }
+        }, "C2VFrame")
+    }
 
     /** Ganti layer hardware/software (main thread), mis. saat menu render berubah. */
     fun setHardwareLayer(hardware: Boolean) {
