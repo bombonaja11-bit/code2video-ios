@@ -73,6 +73,10 @@ object ProjectImporter {
         ".webp" to "image/webp",
         ".svg" to "image/svg+xml",
         ".avif" to "image/avif",
+        // Font public/ juga aset: staticFile('font.ttf') harus jadi
+        // data URI, URL relatif gagal di halaman app.
+        ".ttf" to "font/ttf", ".otf" to "font/otf",
+        ".woff" to "font/woff", ".woff2" to "font/woff2",
     )
 
     /**
