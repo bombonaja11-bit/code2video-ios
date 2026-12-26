@@ -84,6 +84,7 @@ final class ProjectEngine: ObservableObject {
         let wv = makeWebView(width: 1080, height: 1920)
         webView = wv
         try await loadHTML(Self.shellHTML(bundleJS: project.bundleJS, assets: project.assets), in: wv)
+        try await waitReady(wv)
         let js = String(cString: c2v_project_config_js())
         let result: Any?
         do {
@@ -99,6 +100,7 @@ final class ProjectEngine: ObservableObject {
         }
         let cfg = try JSONDecoder().decode(ProjectConfig.self, from: Data(text.utf8))
         config = cfg
+        await fetchMixIfNeeded(wv)
         // Preview frame 30: frame 0 sering fade-in hitam penuh.
         _ = try? await preview(frame: min(30, max(cfg.durationInFrames - 1, 0)))
         return cfg
@@ -134,11 +136,14 @@ final class ProjectEngine: ObservableObject {
         // WebView render terpisah dari preview, canvas resolusi penuh.
         let wv = makeWebView(width: cfg.width, height: cfg.height)
         try await loadHTML(Self.shellHTML(bundleJS: project.bundleJS, assets: project.assets), in: wv)
+        try await waitReady(wv)
         do {
             _ = try await wv.evaluateJavaScript(String(cString: c2v_project_config_js()))
         } catch {
             throw RenderError.jsError(Self.jsErrorMessage(error))
         }
+        await fetchMixIfNeeded(wv)
+        let project = self.project ?? project
 
         // Dua tahap: render video TANPA audio dulu, mux audio belakangan.
         // Satu writer video+audio deadlock di ~frame 31-35: writer berhenti
@@ -452,6 +457,58 @@ final class ProjectEngine: ObservableObject {
             throw RenderError.writerFailed(
                 writer.error?.localizedDescription ?? "mux finishWriting gagal")
         }
+    }
+
+    /// Format mesin init async (font + decode VO + siapkan + sintesis
+    /// mix): tunggu `__c2vReady`. Bundle Remotion tidak punya flag itu
+    /// (undefined) = langsung siap. Error bundle diteruskan apa adanya.
+    private func waitReady(_ wv: WKWebView) async throws {
+        let deadline = Date().addingTimeInterval(60)
+        while true {
+            let result = try? await wv.evaluateJavaScript(
+                "(window.__bundleError?('ERR:'+window.__bundleError):(window.__c2vReady===false?'WAIT':'OK'))")
+            if let text = result as? String {
+                if text == "OK" { return }
+                if text.hasPrefix("ERR:") {
+                    throw RenderError.jsError(String(text.dropFirst(4)))
+                }
+            } else {
+                return
+            }
+            if Date() > deadline {
+                throw RenderError.jsError("mesin tidak siap dalam 60 detik (siapkan/decode VO macet?)")
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
+    /// Ambil WAV mix (VO + musik + SFX hasil sintesis shim) per potong
+    /// base64, jadikan audio proyek menggantikan VO polos. Gagal ambil
+    /// = tetap pakai VO polos, render tidak digagalkan.
+    private func fetchMixIfNeeded(_ wv: WKWebView) async {
+        guard var proj = project, proj.isMesin, !proj.mixFetched else { return }
+        proj.mixFetched = true
+        project = proj
+        guard let lenResult = try? await wv.evaluateJavaScript(
+                "window.__mixWavB64?window.__mixWavB64.length:0"),
+              let total = (lenResult as? NSNumber)?.intValue, total > 0 else { return }
+        var b64 = ""
+        b64.reserveCapacity(total)
+        var offset = 0
+        while offset < total {
+            guard let chunk = try? await wv.evaluateJavaScript(
+                    "window.__mixWavB64.substr(\(offset),262144)"),
+                  let text = chunk as? String, !text.isEmpty else { return }
+            b64 += text
+            offset += text.count
+        }
+        guard let wav = Data(base64Encoded: b64), wav.count > 44 else { return }
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("c2v-mix-\(Int(Date().timeIntervalSince1970)).wav")
+        guard (try? wav.write(to: tmp)) != nil else { return }
+        proj.audioURL = tmp
+        proj.audioName = "mix (VO+musik+SFX)"
+        project = proj
     }
 
     private func makeWebView(width: Int, height: Int) -> WKWebView {
