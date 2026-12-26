@@ -251,6 +251,8 @@ private extension View {
 
 struct ContentView: View {
     @AppStorage(L10n.storageKey) private var appLanguage: String = Lang.id.rawValue
+    /// Mesin render: "metal" (GPU, default) atau "cpu" (Standar).
+    @AppStorage("renderEngine") private var renderEngineChoice: String = "metal"
     private var lang: Lang { Lang(rawValue: appLanguage) ?? .id }
     private func t(_ id: String, _ en: String) -> String { L10n.t(id, en, lang: lang) }
 
@@ -293,6 +295,7 @@ struct ContentView: View {
                     header
                     modeSwitch
                     statsStrip
+                    enginePicker
                     Group {
                     if mode == "zip" {
                         projectSection
@@ -473,6 +476,41 @@ struct ContentView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(t("Mode \(title)", "\(title) mode"))
         .accessibilityAddTraits(mode == value ? [.isSelected] : [])
+    }
+
+    /// Pilihan mesin render: Metal (GPU) vs Standar (CPU), tampil di
+    /// kedua mode sebelum tombol render, tersimpan @AppStorage.
+    private var enginePicker: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "cpu")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+                Text(t("Mesin render", "Render engine"))
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(Theme.muted)
+            }
+            Picker(t("Mesin render", "Render engine"), selection: $renderEngineChoice) {
+                Text(t("Metal (GPU)", "Metal (GPU)")).tag("metal")
+                Text(t("Standar (CPU)", "Standard (CPU)")).tag("cpu")
+            }
+            .pickerStyle(.segmented)
+            .accessibilityLabel(t("Mesin render", "Render engine"))
+            Text(renderEngineChoice == "metal"
+                 ? t("Konversi frame di GPU, lebih cepat dan hemat baterai.",
+                     "Frame conversion on the GPU, faster and easier on battery.")
+                 : t("Konversi frame di CPU, jalur lama yang paling kompatibel.",
+                     "Frame conversion on the CPU, the older most-compatible path."))
+                .font(.caption)
+                .foregroundStyle(Theme.secondary)
+        }
+        .padding(12)
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.hairline, lineWidth: 1))
+        .onChange(of: renderEngineChoice) { _, value in
+            MetalFrameConverter.shared.preferMetal = value == "metal"
+        }
     }
 
     private func timecode(frame: Int, fps: Int) -> String {
@@ -1201,6 +1239,7 @@ struct ContentView: View {
     }
 
     private func startProjectRender() {
+        MetalFrameConverter.shared.preferMetal = renderEngineChoice == "metal"
         projectResultURL = nil
         Task {
             do {
@@ -1274,6 +1313,7 @@ struct ContentView: View {
     // MARK: - Actions
 
     private func startRender() {
+        MetalFrameConverter.shared.preferMetal = renderEngineChoice == "metal"
         resultURL = nil
         let html = code
         let width = resolution.width

@@ -3,6 +3,8 @@ import WebKit
 import AVFoundation
 import UIKit
 import CoreVideo
+import Metal
+import CoreImage
 
 enum RenderError: LocalizedError {
     case noCanvas
@@ -122,7 +124,11 @@ final class RenderEngine: ObservableObject {
             sourcePixelBufferAttributes: [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
                 kCVPixelBufferWidthKey as String: width,
-                kCVPixelBufferHeightKey as String: height
+                kCVPixelBufferHeightKey as String: height,
+                // Buffer pool harus Metal-compatible supaya CIContext
+                // (Metal) bisa render langsung ke buffer writer.
+                kCVPixelBufferMetalCompatibilityKey as String: true,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
             ]
         )
         guard writer.canAdd(input) else {
@@ -173,9 +179,9 @@ final class RenderEngine: ObservableObject {
             }
             guard let comma = dataURL.firstIndex(of: ","),
                   let pngData = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])),
-                  let image = UIImage(data: pngData),
-                  let cgImage = image.cgImage,
-                  let buffer = Self.pixelBuffer(from: cgImage, width: width, height: height, pool: adaptor.pixelBufferPool)
+                  let buffer = MetalFrameConverter.shared.pixelBuffer(
+                      fromImageData: pngData, width: width, height: height,
+                      pool: adaptor.pixelBufferPool)
             else {
                 writer.cancelWriting()
                 throw RenderError.badFrame
@@ -219,7 +225,9 @@ final class RenderEngine: ObservableObject {
         return outURL
     }
 
-    nonisolated internal static func pixelBuffer(from cgImage: CGImage, width: Int, height: Int, pool: CVPixelBufferPool?) -> CVPixelBuffer? {
+    /// Jalur CPU lama, dipertahankan sebagai fallback bila Metal
+    /// tidak tersedia / render Metal gagal.
+    nonisolated internal static func cpuPixelBuffer(from cgImage: CGImage, width: Int, height: Int, pool: CVPixelBufferPool?) -> CVPixelBuffer? {
         var buffer: CVPixelBuffer?
         if let pool = pool {
             let status = CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
@@ -259,6 +267,116 @@ final class RenderEngine: ObservableObject {
         // Flip translate/scale -1 di sini bikin video terbalik vertikal.
         context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
         return pixelBuffer
+    }
+}
+
+/// Konversi frame capture (JPEG/PNG dataURL dari WKWebView) ke
+/// CVPixelBuffer BGRA untuk AVAssetWriter, di GPU lewat Metal.
+///
+/// Jalur utama: CIImage(data:) -> skala (bila perlu) ->
+/// CIContext(mtlDevice:) render langsung ke pixel buffer pool writer
+/// yang Metal-compatible (IOSurface). Decode + skala + konversi warna
+/// dikerjakan GPU, bukan CGContext CPU seperti sebelumnya.
+///
+/// Fallback: bila MTLDevice tidak ada atau render Metal gagal,
+/// pakai jalur CPU lama (UIImage + CGContext) supaya render tetap
+/// jalan di perangkat/simulator tanpa Metal.
+///
+/// Orientasi: CIImage dari data gambar tegak di koordinat CI
+/// (origin bawah-kiri) dan CIContext.render ke CVPixelBuffer
+/// memetakan extent ke buffer dengan baris 0 = atas gambar —
+/// sama seperti jalur CPU lama, tanpa flip (flip = video terbalik,
+/// pelajaran 0.0.8).
+final class MetalFrameConverter {
+    static let shared = MetalFrameConverter()
+
+    /// Pilihan mesin dari UI: true = Metal (GPU), false = Standar (CPU).
+    /// Diset RenderEngine/ProjectEngine sebelum render mulai.
+    var preferMetal = true
+
+    private let device: MTLDevice?
+    private let commandQueue: MTLCommandQueue?
+    private let ciContext: CIContext?
+    private var textureCache: CVMetalTextureCache?
+    private let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+    /// true bila pipeline Metal siap dipakai.
+    var isMetalAvailable: Bool { ciContext != nil && textureCache != nil }
+
+    private init() {
+        let dev = MTLCreateSystemDefaultDevice()
+        device = dev
+        commandQueue = dev?.makeCommandQueue()
+        if let dev {
+            ciContext = CIContext(mtlDevice: dev, options: [
+                .cacheIntermediates: false,
+                .workingColorSpace: CGColorSpaceCreateDeviceRGB(),
+            ])
+            var cache: CVMetalTextureCache?
+            if CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, dev, nil, &cache) == kCVReturnSuccess {
+                textureCache = cache
+            }
+        } else {
+            ciContext = nil
+        }
+    }
+
+    /// Buffer kosong dari pool writer, atau buat baru Metal-compatible
+    /// bila pool tidak ada/gagal.
+    private func makeBuffer(width: Int, height: Int, pool: CVPixelBufferPool?) -> CVPixelBuffer? {
+        var buffer: CVPixelBuffer?
+        if let pool,
+           CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess,
+           let buffer {
+            return buffer
+        }
+        let attrs: [String: Any] = [
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+            kCVPixelBufferCGImageCompatibilityKey as String: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+        ]
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault, width, height,
+            kCVPixelFormatType_32BGRA, attrs as CFDictionary, &buffer)
+        return status == kCVReturnSuccess ? buffer : nil
+    }
+
+    /// Frame capture -> pixel buffer siap append. nil = frame rusak.
+    func pixelBuffer(fromImageData data: Data, width: Int, height: Int,
+                     pool: CVPixelBufferPool?) -> CVPixelBuffer? {
+        if preferMetal, let ciContext, let commandQueue,
+           let image = CIImage(data: data),
+           image.extent.width > 0, image.extent.height > 0,
+           let buffer = makeBuffer(width: width, height: height, pool: pool) {
+            // Skala ke ukuran output bila capture beda ukuran
+            // (biasanya persis sama; transform identitas dilewati).
+            var scaled = image
+            let sx = CGFloat(width) / image.extent.width
+            let sy = CGFloat(height) / image.extent.height
+            if abs(sx - 1) > 0.001 || abs(sy - 1) > 0.001 {
+                scaled = image.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+            }
+            // Render GPU ke buffer writer. Command buffer eksplisit
+            // supaya selesai (waitUntilCompleted) sebelum append —
+            // adaptor tidak boleh menerima buffer yang masih ditulis GPU.
+            if let commandBuffer = commandQueue.makeCommandBuffer() {
+                ciContext.render(scaled, to: buffer,
+                                 bounds: CGRect(x: 0, y: 0, width: width, height: height),
+                                 colorSpace: colorSpace)
+                commandBuffer.commit()
+                commandBuffer.waitUntilCompleted()
+                if commandBuffer.error == nil {
+                    return buffer
+                }
+            }
+            // Metal gagal di tengah: jatuh ke CPU di bawah.
+        }
+        // Fallback CPU (perilaku lama persis).
+        guard let uiImage = UIImage(data: data), let cg = uiImage.cgImage else {
+            return nil
+        }
+        return RenderEngine.cpuPixelBuffer(from: cg, width: width, height: height, pool: pool)
     }
 }
 

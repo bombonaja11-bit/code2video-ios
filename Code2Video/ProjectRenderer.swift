@@ -168,6 +168,10 @@ final class ProjectEngine: ObservableObject {
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
                 kCVPixelBufferWidthKey as String: cfg.width,
                 kCVPixelBufferHeightKey as String: cfg.height,
+                // Metal-compatible supaya CIContext (Metal) render
+                // langsung ke buffer pool writer.
+                kCVPixelBufferMetalCompatibilityKey as String: true,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
             ])
         guard writer.canAdd(videoInput) else {
             throw RenderError.writerFailed("input video tidak bisa ditambahkan")
@@ -231,10 +235,8 @@ final class ProjectEngine: ObservableObject {
                 autoreleasepool { () -> String? in
                     guard let comma = dataURL.firstIndex(of: ","),
                           let jpeg = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])),
-                          let image = UIImage(data: jpeg),
-                          let cg = image.cgImage,
-                          let buffer = RenderEngine.pixelBuffer(
-                              from: cg, width: cfg.width, height: cfg.height,
+                          let buffer = MetalFrameConverter.shared.pixelBuffer(
+                              fromImageData: jpeg, width: cfg.width, height: cfg.height,
                               pool: adaptor.pixelBufferPool)
                     else {
                         return "frame \(frameIndex) gagal dibaca (dataURL \(dataURL.count) char, awal: \(dataURL.prefix(60)))"
