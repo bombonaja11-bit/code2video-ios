@@ -53,6 +53,10 @@ const char *c2v_project_config_js(void);            // __getConfig()
 const char *c2v_project_capture_js(uint32_t frame); // __capture(frame)
 const char *c2v_project_preview_js(uint32_t frame); // __setFrame(frame)
 
+// Format mesin (video.json + scripts/mesin.js, bukan Remotion).
+const char *c2v_mesin_shim_js(void); // shim statis, jangan dibebaskan
+const char *c2v_mesin_config(const char *spec_json, double vo_duration);
+
 #ifdef __cplusplus
 }
 #endif
