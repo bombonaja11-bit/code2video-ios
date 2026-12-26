@@ -2,30 +2,50 @@ package com.xel.code2video
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,16 +53,218 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private val Bg = Color(0xFF101012)
-private val Panel = Color(0xCC232326)
+// Tema Liquid Glass, cerminan Theme di iOS ContentView.swift.
+private val Bg = Color(0xFF141415)
+private val BgTop = Color(0xFF1B1A18)
+private val BgBottom = Color(0xFF0E0E0F)
+private val Ink = Color(0xFFEDEDED)
+private val Secondary = Color(0xFFC1C1C6)
+private val Muted = Color(0xFFADADB2)
 private val Amber = Color(0xFFD9A441)
-private val Ink = Color(0xFFF2EFE9)
-private val Muted = Color(0xFFB8B4AA)
+private val OrbAmber = Color(0xFFD98E2E)
+private val OrbTeal = Color(0xFF1BA3A3)
+private val OrbRose = Color(0xFFD9526B)
+private val Hairline = Color.White.copy(alpha = 0.20f)
+private val OnPrimary = Color(0xFF141415)
+
+private val GlassStroke = Brush.linearGradient(
+    listOf(Color.White.copy(alpha = 0.65f), Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.35f)),
+)
+private val GlassSheen = Brush.verticalGradient(
+    listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.05f), Color.Transparent),
+)
+private val GlassFill = Brush.verticalGradient(
+    listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.04f), Color.White.copy(alpha = 0.07f)),
+)
+
+/** Panel kaca: isi translusen + sheen + tepi specular gradien + bayangan lembut. */
+private fun Modifier.glass(radius: Dp = 20.dp, elevation: Dp = 18.dp): Modifier {
+    val shape = RoundedCornerShape(radius)
+    return this
+        .shadow(elevation, shape, clip = false, ambientColor = Color.Black.copy(alpha = 0.35f), spotColor = Color.Black.copy(alpha = 0.35f))
+        .clip(shape)
+        .background(GlassFill)
+        .background(GlassSheen)
+        .border(1.dp, GlassStroke, shape)
+}
+
+/** Latar ambient: graphite + orb amber/teal/rose besar, blur di API 31+. */
+@Composable
+private fun AmbientBackground() {
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(BgTop, Bg, BgBottom)))) {
+        val orbModifier = if (Build.VERSION.SDK_INT >= 31) Modifier.blur(90.dp) else Modifier
+        Canvas(Modifier.fillMaxSize().then(orbModifier)) {
+            fun orb(color: Color, alpha: Float, cx: Float, cy: Float, r: Float) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(color.copy(alpha = alpha), color.copy(alpha = 0f)),
+                        center = Offset(size.width * cx, size.height * cy), radius = r,
+                    ),
+                    radius = r, center = Offset(size.width * cx, size.height * cy),
+                )
+            }
+            val w = size.width
+            orb(OrbAmber, 0.55f, 0.85f, 0.08f, w * 0.75f)
+            orb(OrbTeal, 0.45f, 0.05f, 0.42f, w * 0.70f)
+            orb(OrbRose, 0.38f, 0.95f, 0.78f, w * 0.72f)
+            orb(OrbAmber, 0.35f, 0.15f, 0.98f, w * 0.65f)
+        }
+    }
+}
+
+/** Logo mark: kotak amber gradien + segitiga play + garis timeline. */
+@Composable
+private fun LogoMark() {
+    Box(
+        Modifier.size(48.dp)
+            .shadow(10.dp, RoundedCornerShape(13.dp), clip = false, spotColor = Amber.copy(alpha = 0.4f))
+            .clip(RoundedCornerShape(13.dp))
+            .background(Brush.linearGradient(listOf(Amber, OrbAmber)))
+            .background(GlassSheen)
+            .border(1.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(13.dp)),
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val play = Path().apply {
+                moveTo(size.width * 0.40f, size.height * 0.28f)
+                lineTo(size.width * 0.40f, size.height * 0.62f)
+                lineTo(size.width * 0.68f, size.height * 0.45f)
+                close()
+            }
+            drawPath(play, Color(0xFFFFF8EA))
+            drawRoundRect(
+                Color(0xFFFFF8EA).copy(alpha = 0.85f),
+                topLeft = Offset(size.width * 0.22f, size.height * 0.76f),
+                size = Size(size.width * 0.56f, size.height * 0.07f),
+                cornerRadius = CornerRadius(4f, 4f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.width(3.dp).height(14.dp).clip(RoundedCornerShape(2.dp)).background(Amber))
+        Text(text.uppercase(), color = Muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun StatTile(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier.glass(14.dp, 10.dp).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(label, color = Muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+        Text(
+            value, color = Ink, fontSize = 14.sp, fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** Tanda sudut stage preview, gaya viewfinder. */
+@Composable
+private fun CornerMarks(modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val len = 26.dp.toPx()
+        val inset = 12.dp.toPx()
+        val stroke = Stroke(width = 2.5.dp.toPx())
+        val color = Color.White.copy(alpha = 0.75f)
+        val corners = listOf(
+            Offset(inset, inset) to Offset(1f, 1f),
+            Offset(size.width - inset, inset) to Offset(-1f, 1f),
+            Offset(inset, size.height - inset) to Offset(1f, -1f),
+            Offset(size.width - inset, size.height - inset) to Offset(-1f, -1f),
+        )
+        for ((origin, dir) in corners) {
+            drawLine(color, origin, Offset(origin.x + len * dir.x, origin.y), stroke.width)
+            drawLine(color, origin, Offset(origin.x, origin.y + len * dir.y), stroke.width)
+        }
+    }
+}
+
+/** Tombol utama: kaca amber gradien + sheen + tepi specular terang. */
+@Composable
+private fun PrimaryButton(text: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        modifier
+            .height(56.dp)
+            .shadow(14.dp, shape, clip = false, spotColor = Amber.copy(alpha = 0.35f))
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(Amber.copy(alpha = if (enabled) 0.95f else 0.45f), Amber.copy(alpha = if (enabled) 0.78f else 0.35f)),
+                ),
+            )
+            .background(GlassSheen)
+            .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.85f), Color.White.copy(alpha = 0.25f))), shape)
+            .clickable(enabled = enabled) { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = OnPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+    }
+}
+
+@Composable
+private fun GlassButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.height(48.dp).glass(14.dp, 8.dp).clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = Secondary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+    }
+}
+
+/** Pill pilihan melayang dengan indikator amber meluncur, cerminan modeSwitch iOS. */
+@Composable
+private fun SlidingPill(labels: List<String>, selected: Int, height: Dp = 52.dp, onSelect: (Int) -> Unit) {
+    val fraction by animateFloatAsState(
+        targetValue = selected.toFloat(),
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 320f),
+        label = "pill",
+    )
+    BoxWithConstraints(Modifier.fillMaxWidth().height(height).glass(height / 2, 14.dp)) {
+        val segment = maxWidth / labels.size
+        Box(
+            Modifier
+                .offset(x = segment * fraction + 4.dp)
+                .width(segment - 8.dp)
+                .fillMaxHeight()
+                .padding(vertical = 4.dp)
+                .shadow(10.dp, CircleShape, clip = false, spotColor = Amber.copy(alpha = 0.35f))
+                .clip(CircleShape)
+                .background(Brush.verticalGradient(listOf(Amber, Amber.copy(alpha = 0.78f))))
+                .background(GlassSheen)
+                .border(1.dp, Color.White.copy(alpha = 0.65f), CircleShape),
+        )
+        Row(Modifier.fillMaxSize()) {
+            labels.forEachIndexed { i, label ->
+                Box(
+                    Modifier.weight(1f).fillMaxHeight().clickable { onSelect(i) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        color = if (selected == i) OnPrimary else Secondary,
+                        fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme(colorScheme = darkColorScheme(primary = Amber, background = Bg, surface = Panel, onBackground = Ink, onSurface = Ink)) { App() } }
+        setContent {
+            MaterialTheme(
+                colorScheme = darkColorScheme(primary = Amber, background = Bg, surface = Bg, onBackground = Ink, onSurface = Ink),
+            ) { App() }
+        }
     }
 }
 
@@ -105,140 +327,286 @@ private fun App() {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF2A2114), Bg, Color(0xFF0E1A1C))))) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Column {
-                    Text("Code2Video", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-                    Text(t("render proyek jadi video · by @xexvyl", "render projects into video · by @xexvyl"), color = Muted, fontSize = 13.sp)
+    Box(Modifier.fillMaxSize()) {
+        AmbientBackground()
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp).padding(top = 16.dp, bottom = 148.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            // Header melayang kaca
+            Row(
+                Modifier.fillMaxWidth().glass(24.dp).padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LogoMark()
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Code2Video", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                    Text(
+                        t("render proyek jadi video · by @xexvyl", "render projects into video · by @xexvyl"),
+                        color = Muted, fontSize = 12.sp, maxLines = 2,
+                    )
                 }
-                Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
-                    Text("0.1.4 beta", color = Amber, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
-                        modifier = Modifier.clip(RoundedCornerShape(50)).background(Amber.copy(alpha = .18f)).padding(horizontal = 10.dp, vertical = 4.dp))
-                    Spacer(Modifier.height(6.dp))
-                    Text("⚙", color = Muted, fontSize = 20.sp,
-                        modifier = Modifier.clip(RoundedCornerShape(50)).background(Panel)
-                            .clickable { showSettings = true }.padding(horizontal = 14.dp, vertical = 4.dp))
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "0.1.4 beta", color = Amber, fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                        modifier = Modifier.clip(CircleShape).background(Amber.copy(alpha = 0.28f))
+                            .border(1.dp, Amber.copy(alpha = 0.55f), CircleShape)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                    Box(
+                        Modifier.size(36.dp).glass(18.dp, 8.dp).clickable { showSettings = true },
+                        contentAlignment = Alignment.Center,
+                    ) { Text("⚙", color = Secondary, fontSize = 16.sp) }
                 }
             }
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Panel).padding(4.dp)) {
-                listOf(t("Proyek ZIP", "ZIP Project"), t("Kode", "Code")).forEachIndexed { i, label ->
-                    Text(label, color = if (mode == i) Color.Black else Muted, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(50)).background(if (mode == i) Amber else Color.Transparent)
-                            .clickable { mode = i }.padding(vertical = 10.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                }
-            }
-            if (mode == 0) {
-                Button(onClick = { picker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
-                    colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Color.Black),
-                    modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(16.dp)) {
-                    Text(t("Pilih ZIP proyek Remotion", "Pick Remotion project ZIP"), fontWeight = FontWeight.Bold)
-                }
-                if (config != null) {
-                    AndroidView(factory = { engine!!.webView() }, modifier = Modifier.fillMaxWidth().aspectRatio(9f / 16f).clip(RoundedCornerShape(16.dp)).background(Color.Black))
-                    Slider(value = frame, onValueChange = { frame = it; scope.launch { runCatching { RenderEngine.previewFrame(engine!!, it.toInt()) } } },
-                        valueRange = 0f..maxOf(1, (config!!.durationInFrames - 1)).toFloat(), colors = SliderDefaults.colors(thumbColor = Amber, activeTrackColor = Amber))
-                    Text("f ${frame.toInt()} / ${config!!.durationInFrames}", color = Muted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+
+            // Pill mode melayang: Kode | Proyek ZIP (urutan iOS), mode 0 = zip
+            SlidingPill(
+                labels = listOf(t("Kode", "Code"), t("Proyek ZIP", "ZIP Project")),
+                selected = if (mode == 1) 0 else 1,
+            ) { i -> mode = if (i == 0) 1 else 0 }
+
+            // Stats strip
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (mode == 0 && config != null) {
+                    StatTile(t("resolusi", "resolution"), "${config!!.width}×${config!!.height}", Modifier.weight(1f))
+                    StatTile("fps", "${config!!.fps}", Modifier.weight(0.6f))
+                    StatTile(t("frame", "frames"), "${config!!.durationInFrames}", Modifier.weight(0.8f))
+                    StatTile(t("durasi", "duration"), String.format(t("%.1f dtk", "%.1f s"), config!!.durationSeconds), Modifier.weight(0.8f))
+                } else if (mode == 0) {
+                    StatTile("zip", if (project != null) "1" else "0", Modifier.weight(0.6f))
+                    StatTile("folder", "Code2Video", Modifier.weight(1f))
+                    StatTile("status", if (project != null) t("siap", "ready") else t("kosong", "empty"), Modifier.weight(0.8f))
                 } else {
-                    Text(t("ZIP berisi proyek Remotion (src/index.tsx + public/audio.mp3).", "ZIP containing a Remotion project (src/index.tsx + public/audio.mp3)."), color = Muted)
+                    StatTile(t("resolusi", "resolution"), "1080×1920", Modifier.weight(1f))
+                    StatTile("fps", "30", Modifier.weight(0.6f))
+                    StatTile(t("frame", "frames"), "150", Modifier.weight(0.8f))
+                    StatTile(t("durasi", "duration"), "5 ${t("dtk", "s")}", Modifier.weight(0.8f))
                 }
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    examples.forEachIndexed { i, name ->
-                        Text(name, color = if (exampleIdx == i) Color.Black else Muted, fontSize = 12.sp,
-                            modifier = Modifier.clip(RoundedCornerShape(50)).background(if (exampleIdx == i) Amber else Panel)
-                                .clickable { exampleIdx = i; code = runCatching { RustBridge.exampleHtml(i) }.getOrDefault(code) }
-                                .padding(horizontal = 12.dp, vertical = 8.dp))
+            }
+
+            if (mode == 0) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SectionLabel(t("Proyek Remotion", "Remotion project"))
+                    PrimaryButton(
+                        t("Pilih ZIP proyek Remotion", "Pick Remotion project ZIP"),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { picker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
+                    if (config != null) {
+                        SectionLabel(t("Stage preview", "Preview stage"))
+                        Box(
+                            Modifier.fillMaxWidth().aspectRatio(9f / 16f)
+                                .shadow(16.dp, RoundedCornerShape(16.dp), clip = false, spotColor = Color.Black.copy(alpha = 0.4f))
+                                .clip(RoundedCornerShape(16.dp)).background(Color.Black)
+                                .border(1.dp, GlassStroke, RoundedCornerShape(16.dp)),
+                        ) {
+                            AndroidView(factory = { engine!!.webView() }, modifier = Modifier.fillMaxSize())
+                            CornerMarks(Modifier.fillMaxSize())
+                            Text(
+                                "f ${frame.toInt()} / ${config!!.durationInFrames}",
+                                color = Ink, fontFamily = FontFamily.Monospace, fontSize = 11.sp,
+                                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)
+                                    .clip(CircleShape).background(Color.Black.copy(alpha = 0.45f))
+                                    .border(1.dp, Hairline, CircleShape)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                        Slider(
+                            value = frame,
+                            onValueChange = { frame = it; scope.launch { runCatching { RenderEngine.previewFrame(engine!!, it.toInt()) } } },
+                            valueRange = 0f..maxOf(1, (config!!.durationInFrames - 1)).toFloat(),
+                            colors = SliderDefaults.colors(
+                                thumbColor = Amber, activeTrackColor = Amber,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.18f),
+                            ),
+                        )
+                    } else {
+                        Column(
+                            Modifier.fillMaxWidth().glass(22.dp).padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                t("Belum ada proyek", "No project yet"),
+                                color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
+                            )
+                            Text(
+                                t("ZIP berisi proyek Remotion (src/index.tsx + public/audio.mp3).",
+                                    "ZIP containing a Remotion project (src/index.tsx + public/audio.mp3)."),
+                                color = Muted, fontSize = 13.sp,
+                            )
+                        }
                     }
                 }
-                OutlinedTextField(value = code, onValueChange = { code = it }, modifier = Modifier.fillMaxWidth().height(320.dp),
-                    textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Ink),
-                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Amber, unfocusedBorderColor = Muted))
-                Text("1080×1920 · 30 fps · 5 ${t("dtk", "s")}", color = Muted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-            }
-            if (status.isNotEmpty()) Text(status, color = Muted, fontSize = 13.sp)
-            if (progress >= 0f) {
-                LinearProgressIndicator(progress = { progress }, color = Amber, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)))
-                Text("${(progress * 100).toInt()}%", color = Amber, fontFamily = FontFamily.Monospace)
-                OutlinedButton(onClick = { cancelled = true }, modifier = Modifier.fillMaxWidth()) { Text(t("Batalkan", "Cancel")) }
             } else {
-                Button(onClick = { render() }, colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Color.Black),
-                    modifier = Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(18.dp)) {
-                    Text("▶  " + t("Render jadi video", "Render to video"), fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                }
-            }
-            result?.let { f ->
-                OutlinedButton(onClick = {
-                    val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
-                    ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                        type = "video/mp4"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }, t("Bagikan video", "Share video")))
-                }, modifier = Modifier.fillMaxWidth()) { Text(t("Bagikan / simpan MP4", "Share / save MP4")) }
-            }
-            Text("Code2Video 0.1.4 beta · by @xexvyl", color = Muted, fontSize = 12.sp, modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-            Spacer(Modifier.height(24.dp))
-        }
-        if (showSettings) {
-            AlertDialog(
-                onDismissRequest = { showSettings = false },
-                containerColor = Color(0xFF1C1C1F),
-                title = { Text(t("Pengaturan", "Settings"), color = Ink, fontWeight = FontWeight.Bold) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(t("Bahasa", "Language"), color = Muted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                            Row(Modifier.clip(RoundedCornerShape(50)).background(Panel)) {
-                                listOf("ID" to false, "EN" to true).forEach { (label, v) ->
-                                    Text(label, color = if (en == v) Color.Black else Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.clip(RoundedCornerShape(50)).background(if (en == v) Amber else Color.Transparent)
-                                            .clickable { en = v }.padding(horizontal = 12.dp, vertical = 6.dp))
-                                }
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SectionLabel(t("Contoh", "Examples"))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        examples.forEachIndexed { i, name ->
+                            val selected = exampleIdx == i
+                            Box(
+                                Modifier
+                                    .shadow(8.dp, CircleShape, clip = false, spotColor = if (selected) Amber.copy(alpha = 0.35f) else Color.Black.copy(alpha = 0.3f))
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (selected) Brush.verticalGradient(listOf(Amber, Amber.copy(alpha = 0.78f)))
+                                        else GlassFill,
+                                    )
+                                    .background(GlassSheen)
+                                    .border(1.dp, if (selected) Color.White.copy(alpha = 0.65f) else Hairline, CircleShape)
+                                    .clickable {
+                                        exampleIdx = i
+                                        code = runCatching { RustBridge.exampleHtml(i) }.getOrDefault(code)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                            ) {
+                                Text(
+                                    name, color = if (selected) OnPrimary else Secondary,
+                                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                )
                             }
                         }
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(t("Mesin render", "Render engine"), color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Text(gpu?.family ?: "GPU", color = Amber, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                }
-                Text(gpu?.label ?: t("Mendeteksi GPU…", "Detecting GPU…"), color = Muted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Bg).padding(4.dp)) {
-                    listOf(RenderMode.GPU to t("GPU", "GPU"), RenderMode.STANDARD to t("Standar", "Standard"), RenderMode.HYBRID to t("Hybrid ⚠", "Hybrid ⚠")).forEach { (value, label) ->
-                        Text(label, color = if (renderMode == value) Color.Black else Muted, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(50)).background(if (renderMode == value) Amber else Color.Transparent)
-                                .clickable {
-                                    renderMode = value
-                                    RenderPrefs.saveMode(ctx, value)
-                                    engine?.setHardwareLayer(value != RenderMode.STANDARD)
-                                }.padding(vertical = 8.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     }
-                }
-                if (renderMode == RenderMode.HYBRID) {
+                    SectionLabel("Editor")
+                    Box(Modifier.fillMaxWidth().height(340.dp).glass(16.dp).padding(14.dp)) {
+                        BasicTextField(
+                            value = code,
+                            onValueChange = { code = it },
+                            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                            textStyle = LocalTextStyle.current.copy(
+                                fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+                                lineHeight = 17.sp, color = Ink,
+                            ),
+                            cursorBrush = SolidColor(Amber),
+                        )
+                    }
                     Text(
-                        t("⚠ Tidak stabil (unstable): encoder hardware + decode CPU paralel. Bisa lebih panas, stutter, atau gagal di render panjang. Pakai GPU untuk hasil aman.",
-                            "⚠ Unstable: hardware encoder + parallel CPU decode. May run hotter, stutter, or fail on long renders. Use GPU for safe results."),
-                        color = Color(0xFFFF9F43), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                    )
-                } else {
-                    Text(
-                        if (renderMode == RenderMode.GPU) {
-                            t("Encoder hardware + WebView GPU. Lebih cepat, disarankan.",
-                                "Hardware encoder + GPU WebView. Faster, recommended.")
-                        } else {
-                            t("Encoder software + WebView CPU. Lebih lambat, untuk perangkat bermasalah.",
-                                "Software encoder + CPU WebView. Slower, for problem devices.")
-                        },
-                        color = Muted, fontSize = 12.sp,
+                        t("1080×1920 · 30 fps · 5 dtk", "1080×1920 · 30 fps · 5 s"),
+                        color = Muted, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
                     )
                 }
             }
+
+            result?.let { f ->
+                Column(Modifier.fillMaxWidth().glass(22.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SectionLabel(t("Hasil", "Result"))
+                    Text(f.name, color = Ink, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                    GlassButton(t("Bagikan / simpan MP4", "Share / save MP4"), Modifier.fillMaxWidth()) {
+                        val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+                        ctx.startActivity(
+                            Intent.createChooser(
+                                Intent(Intent.ACTION_SEND).apply {
+                                    type = "video/mp4"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                },
+                                t("Bagikan video", "Share video"),
+                            ),
+                        )
                     }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showSettings = false }) {
-                        Text(t("Selesai", "Done"), color = Amber, fontWeight = FontWeight.Bold)
-                    }
-                },
+                }
+            }
+            Text(
+                "Code2Video 0.1.4 beta · by @xexvyl", color = Muted, fontSize = 12.sp,
+                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
             )
+        }
+
+        // Bottom bar melayang kaca: status + progress + tombol render
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .padding(horizontal = 20.dp).padding(bottom = 20.dp)
+                .glass(24.dp).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (status.isNotEmpty()) {
+                Text(status, color = Secondary, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            if (progress >= 0f) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LinearProgressIndicator(
+                        progress = { progress }, color = Amber,
+                        trackColor = Color.White.copy(alpha = 0.18f),
+                        modifier = Modifier.weight(1f).height(8.dp).clip(CircleShape),
+                    )
+                    Text("${(progress * 100).toInt()}%", color = Amber, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                }
+                GlassButton(t("Batalkan", "Cancel"), Modifier.fillMaxWidth()) { cancelled = true }
+            } else {
+                PrimaryButton(
+                    "▶  " + t("Render jadi video", "Render to video"),
+                    enabled = mode == 1 || config != null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { render() }
+            }
+        }
+
+        if (showSettings) {
+            Dialog(onDismissRequest = { showSettings = false }) {
+                Column(
+                    Modifier.fillMaxWidth().glass(24.dp).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(t("Pengaturan", "Settings"), color = Ink, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Box(
+                            Modifier.size(32.dp).glass(16.dp, 6.dp).clickable { showSettings = false },
+                            contentAlignment = Alignment.Center,
+                        ) { Text("✕", color = Secondary, fontSize = 13.sp) }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(t("Bahasa", "Language"), color = Muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                        SlidingPill(labels = listOf("ID", "EN"), selected = if (en) 1 else 0, height = 40.dp) { en = it == 1 }
+                    }
+                    Column(
+                        Modifier.fillMaxWidth().glass(16.dp, 10.dp).padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(t("Mesin render", "Render engine"), color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(gpu?.family ?: "GPU", color = Amber, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                        }
+                        Text(
+                            gpu?.label ?: t("Mendeteksi GPU…", "Detecting GPU…"),
+                            color = Muted, fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+                        )
+                        val modes = listOf(RenderMode.GPU, RenderMode.STANDARD, RenderMode.HYBRID)
+                        SlidingPill(
+                            labels = listOf(t("GPU", "GPU"), t("Standar", "Standard"), t("Hybrid ⚠", "Hybrid ⚠")),
+                            selected = modes.indexOf(renderMode).coerceAtLeast(0),
+                            height = 44.dp,
+                        ) { i ->
+                            val value = modes[i]
+                            renderMode = value
+                            RenderPrefs.saveMode(ctx, value)
+                            engine?.setHardwareLayer(value != RenderMode.STANDARD)
+                        }
+                        if (renderMode == RenderMode.HYBRID) {
+                            Text(
+                                t("⚠ Tidak stabil (unstable): encoder hardware + decode CPU paralel. Bisa lebih panas, stutter, atau gagal di render panjang. Pakai GPU untuk hasil aman.",
+                                    "⚠ Unstable: hardware encoder + parallel CPU decode. May run hotter, stutter, or fail on long renders. Use GPU for safe results."),
+                                color = Color(0xFFFF9F43), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFFFF9F43).copy(alpha = 0.12f)).padding(10.dp),
+                            )
+                        } else {
+                            Text(
+                                if (renderMode == RenderMode.GPU) {
+                                    t("Encoder hardware + WebView GPU. Lebih cepat, disarankan.",
+                                        "Hardware encoder + GPU WebView. Faster, recommended.")
+                                } else {
+                                    t("Encoder software + WebView CPU. Lebih lambat, untuk perangkat bermasalah.",
+                                        "Software encoder + CPU WebView. Slower, for problem devices.")
+                                },
+                                color = Muted, fontSize = 12.sp,
+                            )
+                        }
+                    }
+                    PrimaryButton(t("Selesai", "Done"), modifier = Modifier.fillMaxWidth()) { showSettings = false }
+                }
+            }
         }
     }
 }
