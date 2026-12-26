@@ -10,7 +10,7 @@ name = "code2video_core"
 # staticlib untuk di-link ke app iOS (aarch64-apple-ios),
 # cdylib untuk libcode2video_core.so Android (feature "android"),
 # rlib supaya `cargo test` di host tetap jalan.
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["staticlib", "rlib"]
 
 # Build default (iOS/Codemagic) sengaja TANPA dependency eksternal:
 # tidak perlu network/vendoring, dan permukaan FFI tetap kecil serta
