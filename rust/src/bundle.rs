@@ -25,8 +25,35 @@ function __errText(e){var m=(e&&e.message)||String(e);var st=e&&e.stack?String(e
 window.__errText=__errText;
 window.__assetImages={};
 try{Object.keys(window.__assets).forEach(function(k){
+  if(String(window.__assets[k]).indexOf('data:image')!==0)return;
   var im=new Image();im.src=window.__assets[k];window.__assetImages[k]=im;
   window.__assetImages[window.__assets[k]]=im;});}catch(e){}
+// FontFace url(font.ttf) relatif gagal di halaman app (about:blank):
+// alihkan ke aset public/ tertanam (data URI) bila ada.
+try{if(window.FontFace&&!window.__c2vFontPatched){window.__c2vFontPatched=true;
+  var __OrigFF=window.FontFace;
+  window.FontFace=function(family,source,desc){
+    if(typeof source==='string'){
+      var m=source.match(/url\(['"]?([^'")]+)['"]?\)/);
+      if(m&&m[1].indexOf('data:')!==0){
+        var a=window.__assets||{},base=m[1].split('/').pop();
+        var uri=a[m[1]]||a[base];
+        if(uri)source='url('+uri+')';
+      }
+    }
+    return new __OrigFF(family,source,desc);};
+  window.FontFace.prototype=__OrigFF.prototype;}}catch(e){}
+// State async (mis. setOk setelah siapkan/font selesai) harus memicu
+// render ulang frame preview terakhir, kalau tidak preview hitam
+// sampai user menggeser scrubber.
+window.__previewFrame=null;window.__rendering=false;window.__rerenderQueued=false;
+function __queueRerender(){
+  if(window.__previewFrame===null||window.__rerenderQueued)return;
+  window.__rerenderQueued=true;
+  setTimeout(function(){window.__rerenderQueued=false;
+    if(window.__previewFrame!==null&&!window.__rendering){
+      try{window.__setFrame(window.__previewFrame);}catch(e){}}},0);
+}
 function __dynImport(id){try{return Promise.resolve(__require(id));}
   catch(e){return Promise.reject(new Error('dynamic import \''+id+'\': '+__errText(e)));}}
 function __hook(init){
@@ -40,7 +67,8 @@ var React={
   Fragment:'__fragment',
   useRef:function(init){return __hook(function(){return{current:init===undefined?null:init};});},
   useState:function(init){var s=__hook(function(){return{v:typeof init==='function'?init():init};});
-    return [s.v,function(nv){s.v=typeof nv==='function'?nv(s.v):nv;}];},
+    return [s.v,function(nv){var next=typeof nv==='function'?nv(s.v):nv;
+      if(next!==s.v){s.v=next;__queueRerender();}}];},
   useMemo:function(fn,deps){var src=String(fn);var slot=__hook(function(){return{};});
     if(slot.src===src&&slot.deps&&deps&&slot.deps.length===deps.length&&
        slot.deps.every(function(d,i){return d===deps[i];}))return slot.val;
@@ -339,7 +367,7 @@ var Remotion={
     s=(s*16807)%2147483647;return s/2147483647;
   },
   delayRender:function(){return 1;},
-  continueRender:function(){},
+  continueRender:function(){__queueRerender();},
   cancelRender:function(err){throw err;},
   getInputProps:function(){return {};},
   Loop:function(props){
@@ -960,6 +988,8 @@ function __fitRoot(){
 if(typeof window.addEventListener==='function')
   window.addEventListener('resize',__fitRoot);
 window.__setFrame=function(f){
+  window.__previewFrame=f;window.__rendering=true;
+  try{
   window.__frame=f;window.__hookIdx=0;window.__effects=[];window.__seqStack=[];window.__bundleError=window.__bundleError||null;window.__assets=window.__assets||{};
 function __errText(e){var m=(e&&e.message)||String(e);var st=e&&e.stack?String(e.stack).split('\n').slice(0,4).join(' | '):'';
   return m+(st&&st.indexOf(m)<0?' @ '+st:(st?' @ '+st:''));}
@@ -979,6 +1009,7 @@ function __dynImport(id){try{return Promise.resolve(__require(id));}
   var effects=window.__effects;window.__effects=[];
   effects.forEach(function(fn){var cleanup=fn();});
   __renderThree();
+  }finally{window.__rendering=false;}
 };
 window.__capture=function(f){
   try{
@@ -2352,7 +2383,16 @@ fn transform_into(
             }
             '!' if sc.peek_at(1) != Some('=')
                 && (matches!(prev_sig, Some(')') | Some(']') | Some('\"') | Some('\'') | Some('`'))
-                    || !prev_ident.is_empty()) =>
+                    || (!prev_ident.is_empty()
+                        // Keyword yang mengharapkan ekspresi: `else!0`,
+                        // `return!0` (minified three.js) adalah NOT
+                        // logika, bukan non-null assertion.
+                        && !matches!(
+                            prev_ident.as_str(),
+                            "else" | "return" | "typeof" | "void" | "delete" | "in" | "of"
+                                | "instanceof" | "new" | "case" | "do" | "yield" | "await"
+                                | "throw"
+                        ))) =>
             {
                 // Non-null assertion TS: getContext('2d')! / x!.y
                 sc.bump();
@@ -3802,6 +3842,15 @@ mod tests {
         assert!(js.contains("getContext('2d');"), "{js}");
         assert!(js.contains("x.y"), "{js}");
         assert!(js.contains("!a&&b!=c"), "{js}");
+        // Minified JS: else!0 / return!0 adalah NOT logika.
+        let js2 = transform_code(
+            "function f(x){if(x){g()}else!0===x&&h();return!0}",
+            false,
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert!(js2.contains("else!0===x"), "{js2}");
+        assert!(js2.contains("return!0"), "{js2}");
     }
 
     #[test]

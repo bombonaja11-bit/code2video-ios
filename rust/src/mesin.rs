@@ -160,7 +160,7 @@ window.__setFrame=function(f){if(!window.__c2vReady)return;
   if(!img){img=document.createElement('img');img.id='__mesinPreview';
    img.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;z-index:9';
    document.body.appendChild(img)}
-  img.src=frameAt(f/fps)}catch(e){}};
+  img.src=frameAt(f/fps)}catch(e){window.__lastFrameError=errText(e)}};
 function b64buf(b64){var bin=atob(b64),buf=new ArrayBuffer(bin.length),u=new Uint8Array(buf);
  for(var i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return buf}
 // ---- Sintesis musik + SFX (cerminan scripts/audio.py format ini) ----
@@ -253,7 +253,20 @@ function energi(vo){
   spec.durasi=durasi;spec.keras=energi(vo);
   if(typeof window.siapkan!=='function')
    throw new Error('scripts/mesin.js tidak mendefinisikan window.siapkan(spec)');
-  window.siapkan(spec);
+  // siapkan() bisa async dan memuat FontFace url(font.ttf) relatif:
+  // di halaman app (about:blank) URL itu gagal, promise reject, dan
+  // renderer tidak pernah dibuat -> preview hitam. Alihkan FontFace
+  // url(...) ke font tertanam, lalu TUNGGU siapkan selesai.
+  if(window.__mesinFontB64&&window.FontFace&&!window.__c2vFontPatched){
+   window.__c2vFontPatched=true;var OrigFF=window.FontFace,fontBuf=b64buf(window.__mesinFontB64);
+   window.FontFace=function(family,source,desc){
+    if(typeof source==='string'&&/url\(/.test(source)&&source.indexOf('data:')<0)
+     return new OrigFF(family,fontBuf,desc);
+    return new OrigFF(family,source,desc)};
+   window.FontFace.prototype=OrigFF.prototype}
+  await Promise.race([Promise.resolve(window.siapkan(spec)),
+   new Promise(function(_,rej){setTimeout(function(){
+    rej(new Error('siapkan(spec) tidak selesai dalam 20 detik'))},20000)})]);
   try{window.__mixWavB64=buatMix(vo)}catch(e){window.__mixWavB64=null}
  }catch(e){window.__bundleError=errText(e)}
  window.__c2vReady=true;
