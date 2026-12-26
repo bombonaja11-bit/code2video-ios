@@ -59,7 +59,7 @@ private val BgTop = Color(0xFF1B1A18)
 private val BgBottom = Color(0xFF0E0E0F)
 private val Ink = Color(0xFFEDEDED)
 private val Secondary = Color(0xFFC1C1C6)
-private val Muted = Color(0xFFADADB2)
+private val Muted = Color(0xFFB8B8BE)
 private val Amber = Color(0xFFD9A441)
 private val OrbAmber = Color(0xFFD98E2E)
 private val OrbTeal = Color(0xFF1BA3A3)
@@ -71,11 +71,20 @@ private val GlassStroke = Brush.linearGradient(
     listOf(Color.White.copy(alpha = 0.65f), Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.35f)),
 )
 private val GlassSheen = Brush.verticalGradient(
-    listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.05f), Color.Transparent),
+    listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.03f), Color.Transparent),
 )
+// Isi panel graphite pekat (alpha ~0.82), cerminan ultraThinMaterial
+// iOS: orb ambient hanya jadi rona samar, teks tetap kontras.
 private val GlassFill = Brush.verticalGradient(
-    listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.04f), Color.White.copy(alpha = 0.07f)),
+    listOf(
+        Color(0xFF2A2A2C).copy(alpha = 0.88f),
+        Color(0xFF1E1E20).copy(alpha = 0.84f),
+        Color(0xFF232325).copy(alpha = 0.86f),
+    ),
 )
+// Dialog: solid gelap, tidak tembus sama sekali.
+private val DialogFill = Color(0xFF1C1C1E)
+private val DialogInnerFill = Color(0xFF262628)
 
 /** Panel kaca: isi translusen + sheen + tepi specular gradien + bayangan lembut. */
 private fun Modifier.glass(radius: Dp = 20.dp, elevation: Dp = 18.dp): Modifier {
@@ -104,10 +113,10 @@ private fun AmbientBackground() {
                 )
             }
             val w = size.width
-            orb(OrbAmber, 0.55f, 0.85f, 0.08f, w * 0.75f)
-            orb(OrbTeal, 0.45f, 0.05f, 0.42f, w * 0.70f)
-            orb(OrbRose, 0.38f, 0.95f, 0.78f, w * 0.72f)
-            orb(OrbAmber, 0.35f, 0.15f, 0.98f, w * 0.65f)
+            orb(OrbAmber, 0.34f, 0.85f, 0.08f, w * 0.75f)
+            orb(OrbTeal, 0.27f, 0.05f, 0.42f, w * 0.70f)
+            orb(OrbRose, 0.23f, 0.95f, 0.78f, w * 0.72f)
+            orb(OrbAmber, 0.21f, 0.15f, 0.98f, w * 0.65f)
         }
     }
 }
@@ -470,7 +479,7 @@ private fun App() {
                         }
                     }
                     SectionLabel("Editor")
-                    Box(Modifier.fillMaxWidth().height(340.dp).glass(16.dp).padding(14.dp)) {
+                    Box(Modifier.fillMaxWidth().height(340.dp).glass(16.dp).background(Color(0xFF161618).copy(alpha = 0.55f)).padding(14.dp)) {
                         BasicTextField(
                             value = code,
                             onValueChange = { code = it },
@@ -546,7 +555,13 @@ private fun App() {
         if (showSettings) {
             Dialog(onDismissRequest = { showSettings = false }) {
                 Column(
-                    Modifier.fillMaxWidth().glass(24.dp).padding(20.dp),
+                    Modifier.fillMaxWidth()
+                        .shadow(24.dp, RoundedCornerShape(24.dp), clip = false, ambientColor = Color.Black.copy(alpha = 0.5f), spotColor = Color.Black.copy(alpha = 0.5f))
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(DialogFill)
+                        .background(GlassSheen)
+                        .border(1.dp, GlassStroke, RoundedCornerShape(24.dp))
+                        .padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -561,7 +576,11 @@ private fun App() {
                         SlidingPill(labels = listOf("ID", "EN"), selected = if (en) 1 else 0, height = 40.dp) { en = it == 1 }
                     }
                     Column(
-                        Modifier.fillMaxWidth().glass(16.dp, 10.dp).padding(12.dp),
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(DialogInnerFill)
+                            .border(1.dp, Hairline, RoundedCornerShape(16.dp))
+                            .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -585,8 +604,8 @@ private fun App() {
                         }
                         if (renderMode == RenderMode.HYBRID) {
                             Text(
-                                t("⚠ Tidak stabil (unstable): encoder hardware + decode CPU paralel. Bisa lebih panas, stutter, atau gagal di render panjang. Pakai GPU untuk hasil aman.",
-                                    "⚠ Unstable: hardware encoder + parallel CPU decode. May run hotter, stutter, or fail on long renders. Use GPU for safe results."),
+                                t("⚠ Tidak stabil (unstable): pipeline capture+encode agresif. Bisa lebih panas, stutter, atau gagal di render panjang. Pakai GPU untuk hasil aman.",
+                                    "⚠ Unstable: aggressive capture+encode pipeline. May run hotter, stutter, or fail on long renders. Use GPU for safe results."),
                                 color = Color(0xFFFF9F43), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.clip(RoundedCornerShape(10.dp))
                                     .background(Color(0xFFFF9F43).copy(alpha = 0.12f)).padding(10.dp),

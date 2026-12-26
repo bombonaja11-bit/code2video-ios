@@ -204,6 +204,14 @@ class WebEngine(context: Context, hardwareLayer: Boolean = true) {
     private fun decodeResult(result: String?): String? {
         if (result == null || result == "null") return null
         if (result.startsWith("\"")) {
+            // Jalur cepat frame capture: dataURL base64 tidak punya
+            // escape JSON, jadi cukup lepas quote luar. JSONArray
+            // parse string megabyte per frame itu mahal.
+            if (result.length >= 2 && result.endsWith("\"") &&
+                result.indexOf('\\') < 0
+            ) {
+                return result.substring(1, result.length - 1)
+            }
             return try {
                 JSONArray("[" + result + "]").getString(0)
             } catch (e: Exception) {

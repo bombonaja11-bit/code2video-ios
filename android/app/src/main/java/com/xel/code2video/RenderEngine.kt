@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
@@ -205,8 +206,15 @@ object RenderEngine {
             totalFrames = totalFrames,
             prepareJs = null,
             captureJsForFrame = { frame ->
+                // JPEG 0.82, bukan PNG: toDataURL PNG 1080x1920 adalah
+                // bottleneck terbesar mode Kode (encode PNG + base64
+                // megabyte per frame). JPEG ~5-10x lebih kecil/cepat,
+                // kualitas cukup untuk frame video H.264.
                 RustBridge.captureJs(
                     width, height, frame.toDouble() / fps.toDouble(), frame, fps,
+                ).replace(
+                    "toDataURL('image/png')",
+                    "toDataURL('image/jpeg',0.82)",
                 )
             },
             mapCaptureError = { text, _ -> mapCodeCaptureError(text) },
@@ -279,83 +287,72 @@ object RenderEngine {
             }
             encoder = activeEncoder
 
-            val decodeScope = CoroutineScope(Dispatchers.Default)
-            var pendingDecode: Pair<Int, Deferred<Bitmap>>? = null
+            // Pipeline semua mode (dulu hanya Hybrid): capture frame
+            // berikutnya di main thread berjalan paralel dengan
+            // decode+encode frame sebelumnya. Encode di satu thread
+            // khusus supaya urutan frame ke MediaCodec terjaga;
+            // antrean maks 2 frame (backpressure, memori terbatas).
+            val encodeDispatcher = java.util.concurrent.Executors
+                .newSingleThreadExecutor()
+                .asCoroutineDispatcher()
+            val encodeScope = CoroutineScope(encodeDispatcher)
+            val pending = ArrayDeque<Deferred<Unit>>()
             var lastProgressMs = 0L
-            for (frame in 0 until totalFrames) {
-                if (isCancelled() || !currentCoroutineContext().isActive) {
-                    throw RenderCancelledException()
-                }
-                val dataUrl = withContext(Dispatchers.Main) {
-                    engine.eval(captureJsForFrame(frame))
-                } ?: throw IllegalStateException(
-                    "Frame $frame gagal dibaca dari canvas (hasil kosong)"
-                )
-                if (dataUrl.startsWith("ERR:")) {
-                    throw IllegalStateException(mapCaptureError(dataUrl, frame))
-                }
-                if (mode == RenderMode.HYBRID) {
-                    // UNSTABLE: decode/scale frame ini paralel di CPU
-                    // sambil capture berikutnya; encode frame sebelumnya
-                    // sekarang, urutan dijaga (maks 2 frame di pipeline).
+            try {
+                for (frame in 0 until totalFrames) {
+                    if (isCancelled() || !currentCoroutineContext().isActive) {
+                        throw RenderCancelledException()
+                    }
+                    val dataUrl = withContext(Dispatchers.Main) {
+                        engine.eval(captureJsForFrame(frame))
+                    } ?: throw IllegalStateException(
+                        "Frame $frame gagal dibaca dari canvas (hasil kosong)"
+                    )
+                    if (dataUrl.startsWith("ERR:")) {
+                        throw IllegalStateException(mapCaptureError(dataUrl, frame))
+                    }
                     val captured = dataUrl
                     val frameIndex = frame
-                    val decoding = decodeScope.async {
+                    pending.addLast(encodeScope.async {
                         val bitmap = decodeDataUrl(captured, frameIndex)
-                        if (bitmap.width == width && bitmap.height == height) {
-                            bitmap
-                        } else {
-                            val scaled = Bitmap.createScaledBitmap(bitmap, width, height, true)
-                            bitmap.recycle()
-                            scaled
-                        }
-                    }
-                    pendingDecode?.let { (pendingFrame, pending) ->
-                        val bitmap = pending.await()
-                        try {
-                            withContext(Dispatchers.Default) {
-                                activeEncoder.encodeFrame(bitmap, pendingFrame)
-                            }
-                        } finally {
-                            bitmap.recycle()
-                        }
-                    }
-                    pendingDecode = frameIndex to decoding
-                } else {
-                    withContext(Dispatchers.Default) {
-                        val bitmap = decodeDataUrl(dataUrl, frame)
                         val scaled = if (bitmap.width == width && bitmap.height == height) {
                             bitmap
                         } else {
                             Bitmap.createScaledBitmap(bitmap, width, height, true)
                         }
                         try {
-                            activeEncoder.encodeFrame(scaled, frame)
+                            activeEncoder.encodeFrame(scaled, frameIndex)
                         } finally {
                             if (scaled !== bitmap) scaled.recycle()
                             bitmap.recycle()
                         }
+                    })
+                    if (pending.size >= 2) {
+                        pending.removeFirst().await()
+                    }
+                    val now = System.currentTimeMillis()
+                    if (frame == totalFrames - 1 || now - lastProgressMs >= 250L) {
+                        lastProgressMs = now
+                        reportProgress(
+                            onProgress,
+                            (frame + 1).toFloat() / totalFrames.toFloat() * progressScale,
+                            "Render frame ${frame + 1}/$totalFrames…",
+                        )
                     }
                 }
-                val now = System.currentTimeMillis()
-                if (frame == totalFrames - 1 || now - lastProgressMs >= 250L) {
-                    lastProgressMs = now
-                    reportProgress(
-                        onProgress,
-                        (frame + 1).toFloat() / totalFrames.toFloat() * progressScale,
-                        "Render frame ${frame + 1}/$totalFrames…",
-                    )
+                while (pending.isNotEmpty()) {
+                    pending.removeFirst().await()
                 }
-            }
-            pendingDecode?.let { (pendingFrame, pending) ->
-                val bitmap = pending.await()
-                try {
-                    withContext(Dispatchers.Default) {
-                        activeEncoder.encodeFrame(bitmap, pendingFrame)
-                    }
-                } finally {
-                    bitmap.recycle()
+            } catch (e: Exception) {
+                // Tunggu encode yang sedang jalan selesai sebelum
+                // encoder di-cancel di catch luar (hindari race codec).
+                for (job in pending) {
+                    job.cancel()
+                    runCatching { job.await() }
                 }
+                throw e
+            } finally {
+                encodeDispatcher.close()
             }
             reportProgress(onProgress, progressScale, "Menyelesaikan file…")
             return withContext(Dispatchers.Default) { activeEncoder.finish() }

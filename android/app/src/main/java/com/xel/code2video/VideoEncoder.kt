@@ -45,6 +45,12 @@ class H264Encoder(
     /** Buffer piksel ARGB dipakai ulang antar frame. */
     private val pixels: IntArray
 
+    /** Plane Y/U/V lokal untuk bulk-put ke buffer encoder. */
+    private var yPlane = ByteArray(0)
+    private var uPlane = ByteArray(0)
+    private var vPlane = ByteArray(0)
+    private var uvPlane = ByteArray(0)
+
     /** Sampel terkompresi yang keluar sebelum muxer start (jarang). */
     private val pendingSamples = mutableListOf<PendingSample>()
 
@@ -382,15 +388,36 @@ class H264Encoder(
         val yPixelStride = planes[0].pixelStride
         val uPixelStride = planes[1].pixelStride
         val vPixelStride = planes[2].pixelStride
+        val halfW = width / 2
+        val halfH = height / 2
+
+        // Tulis ke ByteArray lokal lalu bulk-put sekali per plane.
+        // ByteBuffer.put absolut per byte (cara lama) jauh lebih
+        // lambat: bounds-check + akses direct buffer 3 juta kali
+        // per frame 1080x1920.
+        if (yPixelStride == 1) {
+            if (yPlane.size < yRowStride * height) yPlane = ByteArray(yRowStride * height)
+        }
+        val planarChroma = uPixelStride == 1 && vPixelStride == 1
+        val interleavedChroma = uPixelStride == 2 && vPixelStride == 2
+        if (planarChroma) {
+            if (uPlane.size < uRowStride * halfH) uPlane = ByteArray(uRowStride * halfH)
+            if (vPlane.size < vRowStride * halfH) vPlane = ByteArray(vRowStride * halfH)
+        } else if (interleavedChroma) {
+            if (uvPlane.size < uRowStride * halfH) uvPlane = ByteArray(uRowStride * halfH)
+        }
+        // NV12 (U duluan) vs NV21 (V duluan): buffer yang kapasitasnya
+        // lebih besar mulai lebih awal di memori bersama.
+        val uFirst = uBuffer.capacity() >= vBuffer.capacity()
 
         var y = 0
         while (y < height) {
             val row0 = y * width
             val row1 = row0 + width
-            val yRowOffset0 = y * yRowStride
-            val yRowOffset1 = (y + 1) * yRowStride
-            val uRowOffset = (y / 2) * uRowStride
-            val vRowOffset = (y / 2) * vRowStride
+            val yRow0 = y * yRowStride
+            val yRow1 = (y + 1) * yRowStride
+            val uRow = (y / 2) * uRowStride
+            val vRow = (y / 2) * vRowStride
             var x = 0
             while (x < width) {
                 val p00 = pixels[row0 + x]
@@ -398,10 +425,17 @@ class H264Encoder(
                 val p10 = pixels[row1 + x]
                 val p11 = pixels[row1 + x + 1]
 
-                yBuffer.put(yRowOffset0 + x * yPixelStride, luma(p00).toByte())
-                yBuffer.put(yRowOffset0 + (x + 1) * yPixelStride, luma(p01).toByte())
-                yBuffer.put(yRowOffset1 + x * yPixelStride, luma(p10).toByte())
-                yBuffer.put(yRowOffset1 + (x + 1) * yPixelStride, luma(p11).toByte())
+                if (yPixelStride == 1) {
+                    yPlane[yRow0 + x] = luma(p00).toByte()
+                    yPlane[yRow0 + x + 1] = luma(p01).toByte()
+                    yPlane[yRow1 + x] = luma(p10).toByte()
+                    yPlane[yRow1 + x + 1] = luma(p11).toByte()
+                } else {
+                    yBuffer.put(yRow0 + x * yPixelStride, luma(p00).toByte())
+                    yBuffer.put(yRow0 + (x + 1) * yPixelStride, luma(p01).toByte())
+                    yBuffer.put(yRow1 + x * yPixelStride, luma(p10).toByte())
+                    yBuffer.put(yRow1 + (x + 1) * yPixelStride, luma(p11).toByte())
+                }
 
                 val r = (((p00 shr 16) and 0xFF) + ((p01 shr 16) and 0xFF) +
                     ((p10 shr 16) and 0xFF) + ((p11 shr 16) and 0xFF)) shr 2
@@ -409,20 +443,50 @@ class H264Encoder(
                     ((p10 shr 8) and 0xFF) + ((p11 shr 8) and 0xFF)) shr 2
                 val b = ((p00 and 0xFF) + (p01 and 0xFF) +
                     (p10 and 0xFF) + (p11 and 0xFF)) shr 2
-
-                val u = ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128
-                val v = ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
-                uBuffer.put(
-                    uRowOffset + (x / 2) * uPixelStride,
-                    u.coerceIn(16, 240).toByte(),
-                )
-                vBuffer.put(
-                    vRowOffset + (x / 2) * vPixelStride,
-                    v.coerceIn(16, 240).toByte(),
-                )
+                val u = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128)
+                    .coerceIn(16, 240).toByte()
+                val v = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128)
+                    .coerceIn(16, 240).toByte()
+                val cx = x / 2
+                when {
+                    planarChroma -> {
+                        uPlane[uRow + cx] = u
+                        vPlane[vRow + cx] = v
+                    }
+                    interleavedChroma -> {
+                        val i = uRow + cx * 2
+                        if (uFirst) {
+                            uvPlane[i] = u; uvPlane[i + 1] = v
+                        } else {
+                            uvPlane[i] = v; uvPlane[i + 1] = u
+                        }
+                    }
+                    else -> {
+                        uBuffer.put(uRow + cx * uPixelStride, u)
+                        vBuffer.put(vRow + cx * vPixelStride, v)
+                    }
+                }
                 x += 2
             }
             y += 2
+        }
+
+        if (yPixelStride == 1) {
+            yBuffer.position(0)
+            yBuffer.put(yPlane, 0, yRowStride * (height - 1) + width)
+        }
+        when {
+            planarChroma -> {
+                uBuffer.position(0)
+                uBuffer.put(uPlane, 0, uRowStride * (halfH - 1) + halfW)
+                vBuffer.position(0)
+                vBuffer.put(vPlane, 0, vRowStride * (halfH - 1) + halfW)
+            }
+            interleavedChroma -> {
+                val first = if (uFirst) uBuffer else vBuffer
+                first.position(0)
+                first.put(uvPlane, 0, uRowStride * (halfH - 1) + width)
+            }
         }
     }
 
