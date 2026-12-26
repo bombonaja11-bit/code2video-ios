@@ -143,16 +143,16 @@ final class ProjectEngine: ObservableObject {
             throw RenderError.jsError(Self.jsErrorMessage(error))
         }
         await fetchMixIfNeeded(wv)
-        let project = self.project ?? project
+        let renderProject = self.project ?? project
 
         // Dua tahap: render video TANPA audio dulu, mux audio belakangan.
         // Satu writer video+audio deadlock di ~frame 31-35: writer berhenti
         // menerima video menunggu audio (interleaving), audio tidak mengejar.
         let stamp = Int(Date().timeIntervalSince1970)
         let finalURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("code2video-\(project.name)-\(stamp).mp4")
-        let outURL = project.audioURL == nil ? finalURL : FileManager.default.temporaryDirectory
-            .appendingPathComponent("code2video-\(project.name)-\(stamp)-silent.mp4")
+            .appendingPathComponent("code2video-\(renderProject.name)-\(stamp).mp4")
+        let outURL = renderProject.audioURL == nil ? finalURL : FileManager.default.temporaryDirectory
+            .appendingPathComponent("code2video-\(renderProject.name)-\(stamp)-silent.mp4")
         try? FileManager.default.removeItem(at: outURL)
         try? FileManager.default.removeItem(at: finalURL)
         let writer = try AVAssetWriter(outputURL: outURL, fileType: .mp4)
@@ -273,7 +273,7 @@ final class ProjectEngine: ObservableObject {
             let now = Date()
             if i == total - 1 || now.timeIntervalSince(lastUIUpdate) >= 0.25 {
                 lastUIUpdate = now
-                progress = Double(i + 1) / Double(total) * (project.audioURL == nil ? 1 : 0.95)
+                progress = Double(i + 1) / Double(total) * (renderProject.audioURL == nil ? 1 : 0.95)
                 statusText = "Render frame \(i + 1)/\(total)…"
             }
             // Beri main runloop kesempatan memproses sentuhan (batal)
@@ -302,10 +302,10 @@ final class ProjectEngine: ObservableObject {
         statusText = "Menyelesaikan file…"
         videoInput.markAsFinished()
         await writer.finishWriting()
-        guard writer.status == .completed else {
+        guard writer.status == AVAssetWriter.Status.completed else {
             throw RenderError.writerFailed(writer.error?.localizedDescription ?? "finishWriting gagal")
         }
-        guard let audioURL = project.audioURL else {
+        guard let audioURL = renderProject.audioURL else {
             progress = 1
             statusText = "Selesai"
             return outURL
@@ -453,7 +453,7 @@ final class ProjectEngine: ObservableObject {
             }
         }
         await writer.finishWriting()
-        guard writer.status == .completed else {
+        guard writer.status == AVAssetWriter.Status.completed else {
             throw RenderError.writerFailed(
                 writer.error?.localizedDescription ?? "mux finishWriting gagal")
         }

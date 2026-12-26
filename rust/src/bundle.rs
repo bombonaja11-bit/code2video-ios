@@ -414,7 +414,24 @@ function __require(id){
   if(!fn)throw new Error('Modul tidak ditemukan: '+id);
   var module={exports:{}};
   __cache[id]=module;
+  var prevTHREE=window.THREE;
   fn(module,module.exports,__require);
+  // Interop CJS/UMD: modul lokal seperti three.min.js (UMD) mengisi
+  // `exports` langsung tanpa `.default`, padahal import default ESM
+  // dipetakan ke `__m.default` -> undefined (regresi POV Lantai 12:
+  // `import THREE from './three.js'` lalu `new T.DataTexture` gagal).
+  // Samakan dengan esModuleInterop: default = module.exports itu
+  // sendiri. Bila UMD malah memasang global THREE (exports kosong),
+  // pakai global itu. Shim vendor untuk import 'three' tidak lewat
+  // sini, jadi tidak berubah.
+  var ex=module.exports;
+  if(ex&&typeof ex==='object'&&Object.keys(ex).length===0&&
+     window.THREE&&window.THREE!==prevTHREE){
+    ex=window.THREE;module.exports=ex;
+  }
+  if(ex&&(typeof ex==='object'||typeof ex==='function')&&ex.default===undefined){
+    try{ex.default=ex;}catch(e){}
+  }
   return module.exports;
 }
 // ---------------------------------------------------------------------
@@ -4012,6 +4029,33 @@ mod tests {
         assert!(!js.contains("HeroState"), "{js}");
         assert!(js.contains("useRef(null)"), "{js}");
         assert!(!js.contains("[] =") && !js.contains("[]="), "sisa postfix bocor: {js}");
+    }
+
+    #[test]
+    fn umd_local_three_default_import_pov() {
+        // Regresi POV_Lantai12_Part1_Remotion.zip: Video.tsx mengimpor
+        // {siapkan,gambar} dari './mesin.js', mesin.js (ESM) mengimpor
+        // default THREE dari './three.js' lokal yang UMD. UMD mengisi
+        // exports tanpa .default, jadi THREE jadi undefined dan
+        // `new T.DataTexture` gagal di HP. Interop di __require harus
+        // mengisi default = module.exports (atau global THREE).
+        let m = manifest(&[
+            ("src/index.tsx", "import {registerRoot,Composition} from 'remotion';import {Video} from './Video';const Root=()=><Composition id=\"POV\" component={Video} fps={30} width={720} height={1280} durationInFrames={90}/>;registerRoot(Root);"),
+            ("src/Video.tsx", "import {AbsoluteFill,useCurrentFrame} from 'remotion';import {siapkan,gambar} from './mesin.js';export const Video=()=>{const frame=useCurrentFrame();return <AbsoluteFill><canvas width={720} height={1280}/></AbsoluteFill>;};"),
+            ("src/mesin.js", "import THREE from './three.js';\nconst T=THREE;\nconst ramp=new T.DataTexture(new Uint8Array([255,255,255,255]),1,1,T.RGBAFormat);\nexport const siapkan=async(spec)=>{return ramp;};\nexport const gambar=(t)=>null;"),
+            ("src/three.js", "!function(t,e){\"object\"==typeof exports&&\"undefined\"!=typeof module?e(exports):\"function\"==typeof define&&define.amd?define([\"exports\"],e):e((t=\"undefined\"!=typeof globalThis?globalThis:t||self).THREE={})}(this,(function(t){\"use strict\";function DataTexture(d,w,h,f){this.data=d;}t.DataTexture=DataTexture;t.RGBAFormat=1023;}));"),
+        ]);
+        let js = bundle_project(&m);
+        assert!(!js.starts_with("ERR:"), "{js}");
+        // three lokal: vendor three bawaan tidak perlu dimuat
+        assert!(!js.starts_with("/*c2v-three*/"), "three lokal tidak boleh memicu vendor: {js}");
+        // interop CJS/UMD ada di runtime __require
+        assert!(js.contains("ex.default=ex"), "interop default hilang: {js}");
+        assert!(js.contains("window.THREE!==prevTHREE"), "fallback global THREE hilang: {js}");
+        // pola import aslinya utuh: mesin membaca .default dari three.js
+        assert!(js.contains("__require('src/three.js')"), "{js}");
+        assert!(js.contains(".default"), "{js}");
+        assert!(js.contains("new T.DataTexture"), "{js}");
     }
 
 }

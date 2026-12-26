@@ -115,7 +115,7 @@ object RenderEngine {
             mapCaptureError = { text, _ -> ProjectImporter.stripErrPrefix(text) },
             mode = mode,
             onEngineReady = { engine -> fetchMixIfNeeded(context, engine, project) },
-            progressScale = if (audioFile == null && !project.isMesin) 1f else 0.95f,
+            progressScale = if (project.audioFile == null && !project.isMesin) 1f else 0.95f,
             initialStatus = "Menyiapkan proyek…",
             onProgress = onProgress,
             isCancelled = isCancelled,
