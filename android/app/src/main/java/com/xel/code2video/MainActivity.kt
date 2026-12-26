@@ -53,6 +53,9 @@ private fun App() {
     var en by remember { mutableStateOf(false) }
     fun t(id: String, e: String) = if (en) e else id
     var mode by remember { mutableStateOf(0) } // 0 zip, 1 code
+    var renderMode by remember { mutableStateOf(RenderPrefs.loadMode(ctx)) }
+    var gpu by remember { mutableStateOf<GpuInfo?>(null) }
+    LaunchedEffect(Unit) { gpu = withContext(Dispatchers.Default) { GpuDetector.detect() } }
     var project by remember { mutableStateOf<ImportedProject?>(null) }
     var config by remember { mutableStateOf<ProjectConfig?>(null) }
     var engine by remember { mutableStateOf<WebEngine?>(null) }
@@ -76,7 +79,7 @@ private fun App() {
                 val data = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)!!.readBytes() }
                 val p = withContext(Dispatchers.Default) { ProjectImporter.importZip(ctx, name, data) }
                 project = p; result = null; frame = 0f
-                val e = engine ?: WebEngine(ctx).also { engine = it }
+                val e = engine ?: WebEngine(ctx, hardwareLayer = renderMode == RenderMode.GPU).also { engine = it }
                 config = RenderEngine.loadProject(ctx, e, p)
                 status = "${p.name} · ${config!!.width}×${config!!.height} · ${config!!.fps} fps · ${config!!.durationInFrames} frame"
             } catch (ex: Exception) { status = ex.message ?: "Error" }
@@ -90,9 +93,9 @@ private fun App() {
                 val r = if (mode == 0) {
                     val p = project ?: error(t("Pilih ZIP dulu", "Pick a ZIP first"))
                     val c = config ?: error(t("Proyek belum dimuat", "Project not loaded"))
-                    RenderEngine.renderProject(ctx, p, c, { f, s -> progress = f; status = s }, { cancelled })
+                    RenderEngine.renderProject(ctx, p, c, renderMode, { f, s -> progress = f; status = s }, { cancelled })
                 } else {
-                    RenderEngine.renderCode(ctx, code, 1080, 1920, 30, 5.0, { f, s -> progress = f; status = s }, { cancelled })
+                    RenderEngine.renderCode(ctx, code, 1080, 1920, 30, 5.0, renderMode, { f, s -> progress = f; status = s }, { cancelled })
                 }
                 result = r.file
                 status = (r.audioWarning ?: t("Selesai", "Done")) + " · " + r.file.name
@@ -155,6 +158,34 @@ private fun App() {
                     textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Ink),
                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Amber, unfocusedBorderColor = Muted))
                 Text("1080×1920 · 30 fps · 5 ${t("dtk", "s")}", color = Muted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+            }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(t("Mesin render", "Render engine"), color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text(gpu?.family ?: "GPU", color = Amber, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                }
+                Text(gpu?.label ?: t("Mendeteksi GPU…", "Detecting GPU…"), color = Muted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Bg).padding(4.dp)) {
+                    listOf(RenderMode.GPU to t("GPU", "GPU"), RenderMode.STANDARD to t("Standar", "Standard")).forEach { (value, label) ->
+                        Text(label, color = if (renderMode == value) Color.Black else Muted, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(50)).background(if (renderMode == value) Amber else Color.Transparent)
+                                .clickable {
+                                    renderMode = value
+                                    RenderPrefs.saveMode(ctx, value)
+                                    engine?.setHardwareLayer(value == RenderMode.GPU)
+                                }.padding(vertical = 8.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                }
+                Text(
+                    if (renderMode == RenderMode.GPU) {
+                        t("Encoder hardware + WebView GPU. Lebih cepat, disarankan.",
+                            "Hardware encoder + GPU WebView. Faster, recommended.")
+                    } else {
+                        t("Encoder software + WebView CPU. Lebih lambat, untuk perangkat bermasalah.",
+                            "Software encoder + CPU WebView. Slower, for problem devices.")
+                    },
+                    color = Muted, fontSize = 12.sp,
+                )
             }
             if (status.isNotEmpty()) Text(status, color = Muted, fontSize = 13.sp)
             if (progress >= 0f) {

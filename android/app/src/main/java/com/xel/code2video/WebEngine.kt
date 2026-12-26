@@ -36,7 +36,7 @@ import kotlin.coroutines.resumeWithException
  * Bila di-attach untuk preview, parent layout akan menimpa ukuran
  * manual ini pada layout pass berikutnya.
  */
-class WebEngine(context: Context) {
+class WebEngine(context: Context, hardwareLayer: Boolean = true) {
 
     private val webView: WebView
     private var destroyed = false
@@ -47,7 +47,13 @@ class WebEngine(context: Context) {
         }
         webView = WebView(context)
         webView.setBackgroundColor(Color.BLACK)
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        // Mode GPU: layer hardware (WebGL jalan penuh). Mode Standar:
+        // layer software; WebGL three.js bisa lebih lambat/gagal di
+        // sebagian perangkat, itu konsekuensi pilihan user.
+        webView.setLayerType(
+            if (hardwareLayer) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_SOFTWARE,
+            null,
+        )
         webView.isVerticalScrollBarEnabled = false
         webView.isHorizontalScrollBarEnabled = false
         val settings = webView.settings
@@ -67,6 +73,15 @@ class WebEngine(context: Context) {
 
     /** WebView mentah, untuk di-attach sebagai preview oleh UI. */
     fun webView(): WebView = webView
+
+    /** Ganti layer hardware/software (main thread), mis. saat menu render berubah. */
+    fun setHardwareLayer(hardware: Boolean) {
+        checkMainThread("setHardwareLayer")
+        webView.setLayerType(
+            if (hardware) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_SOFTWARE,
+            null,
+        )
+    }
 
     /**
      * Measure + layout persis [width]x[height] px. Untuk WebView

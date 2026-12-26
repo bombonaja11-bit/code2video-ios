@@ -83,6 +83,7 @@ object RenderEngine {
         context: Context,
         project: ImportedProject,
         config: ProjectConfig,
+        mode: RenderMode = RenderMode.GPU,
         onProgress: (Float, String) -> Unit,
         isCancelled: () -> Boolean,
     ): RenderResult {
@@ -107,6 +108,7 @@ object RenderEngine {
             prepareJs = RustBridge.projectConfigJs(),
             captureJsForFrame = { frame -> RustBridge.projectCaptureJs(frame) },
             mapCaptureError = { text, _ -> ProjectImporter.stripErrPrefix(text) },
+            mode = mode,
             progressScale = if (audioFile == null) 1f else 0.95f,
             initialStatus = "Menyiapkan proyek…",
             onProgress = onProgress,
@@ -171,6 +173,7 @@ object RenderEngine {
         height: Int,
         fps: Int,
         durationSec: Double,
+        mode: RenderMode = RenderMode.GPU,
         onProgress: (Float, String) -> Unit,
         isCancelled: () -> Boolean,
     ): RenderResult {
@@ -200,6 +203,7 @@ object RenderEngine {
                 )
             },
             mapCaptureError = { text, _ -> mapCodeCaptureError(text) },
+            mode = mode,
             progressScale = 1f,
             initialStatus = "Menyiapkan canvas…",
             onProgress = onProgress,
@@ -219,6 +223,7 @@ object RenderEngine {
         prepareJs: String?,
         captureJsForFrame: (Int) -> String,
         mapCaptureError: (String, Int) -> String,
+        mode: RenderMode,
         progressScale: Float,
         initialStatus: String,
         onProgress: (Float, String) -> Unit,
@@ -233,7 +238,8 @@ object RenderEngine {
         )
         reportProgress(onProgress, 0f, initialStatus)
         val engine = withContext(Dispatchers.Main) {
-            WebEngine(context).apply { resize(width, height) }
+            WebEngine(context, hardwareLayer = mode == RenderMode.GPU)
+                .apply { resize(width, height) }
         }
         var encoder: H264Encoder? = null
         try {
@@ -258,6 +264,7 @@ object RenderEngine {
                     fps = fps,
                     bitrate = RustBridge.bitrate(width, height, fps),
                     outFile = outFile,
+                    preferHardware = mode == RenderMode.GPU,
                 ).also { it.start() }
             }
             encoder = activeEncoder

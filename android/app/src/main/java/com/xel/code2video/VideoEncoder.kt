@@ -3,7 +3,9 @@ package com.xel.code2video
 import android.graphics.Bitmap
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
+import android.os.Build
 import android.media.MediaMuxer
 import java.io.File
 import java.nio.ByteBuffer
@@ -26,7 +28,11 @@ class H264Encoder(
     private val fps: Int,
     private val bitrate: Long,
     private val outFile: File,
+    private val preferHardware: Boolean = true,
 ) {
+    /** Nama encoder terpilih setelah start(), mis. c2.qti.avc.encoder. */
+    var encoderName: String? = null
+        private set
     private var codec: MediaCodec? = null
     private var muxer: MediaMuxer? = null
     private var trackIndex = -1
@@ -77,31 +83,89 @@ class H264Encoder(
         // Profil/level sengaja tidak dipaksa: encoder perangkat memilih
         // yang didukung (memaksa High@4.1 gagal di sebagian perangkat
         // untuk 1080x1920@60).
-        val createdCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        try {
-            createdCodec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            val createdMuxer = MediaMuxer(
-                outFile.absolutePath,
-                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4,
-            )
-            codec = createdCodec
-            muxer = createdMuxer
-            createdCodec.start()
-            started = true
-        } catch (e: Exception) {
-            try {
-                createdCodec.release()
-            } catch (ignored: Exception) {
+        // Pilihan render: GPU mengutamakan encoder hardware
+        // (Adreno/PowerVR/Mali/Xclipse lewat MediaCodec), Standar
+        // mengutamakan encoder software. Kandidat dicoba berurutan;
+        // configure yang gagal lanjut ke kandidat berikutnya, dan
+        // terakhir fallback createEncoderByType bawaan sistem.
+        val candidates = encoderCandidates(preferHardware)
+        var lastError: Exception? = null
+        for (name in candidates) {
+            val createdCodec = try {
+                if (name == null) {
+                    MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                } else {
+                    MediaCodec.createByCodecName(name)
+                }
+            } catch (e: Exception) {
+                lastError = e
+                continue
             }
             try {
-                muxer?.release()
-            } catch (ignored: Exception) {
+                createdCodec.configure(
+                    format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE,
+                )
+                val createdMuxer = MediaMuxer(
+                    outFile.absolutePath,
+                    MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4,
+                )
+                codec = createdCodec
+                muxer = createdMuxer
+                encoderName = createdCodec.name
+                createdCodec.start()
+                started = true
+                return
+            } catch (e: Exception) {
+                lastError = e
+                try {
+                    createdCodec.release()
+                } catch (ignored: Exception) {
+                }
+                try {
+                    muxer?.release()
+                } catch (ignored: Exception) {
+                }
+                codec = null
+                muxer = null
+                encoderName = null
             }
-            codec = null
-            muxer = null
-            outFile.delete()
-            throw IllegalStateException("Encoder H.264 gagal mulai: ${e.message}", e)
         }
+        outFile.delete()
+        throw IllegalStateException(
+            "Encoder H.264 gagal mulai: ${lastError?.message}",
+            lastError,
+        )
+    }
+
+    /**
+     * Nama encoder AVC terurut sesuai preferensi, diakhiri null
+     * (artinya createEncoderByType). Hardware dideteksi lewat
+     * isHardwareAccelerated (API 29+) atau heuristik nama di API
+     * lama (OMX.google dan c2.android adalah software).
+     */
+    private fun encoderCandidates(preferHardware: Boolean): List<String?> {
+        val infos = try {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+        } catch (e: Exception) {
+            return listOf(null)
+        }
+        val encoders = infos.filter { info ->
+            info.isEncoder && info.supportedTypes.any {
+                it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true)
+            }
+        }
+        val preferred = encoders.filter { isHardware(it) == preferHardware }
+        val rest = encoders.filter { isHardware(it) != preferHardware }
+        val names = (preferred + rest).map { it.name }.distinct()
+        return names + listOf(null)
+    }
+
+    private fun isHardware(info: MediaCodecInfo): Boolean {
+        if (Build.VERSION.SDK_INT >= 29) {
+            return info.isHardwareAccelerated
+        }
+        val name = info.name.lowercase()
+        return !name.startsWith("omx.google") && !name.startsWith("c2.android")
     }
 
     /**
