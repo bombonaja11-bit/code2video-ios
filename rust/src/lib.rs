@@ -213,6 +213,7 @@ return c.toDataURL('image/png');\
 }
 
 pub mod bundle;
+pub mod mesin;
 pub mod zip;
 
 // Jembatan JNI Android (com.xel.code2video.RustBridge); hanya ada
@@ -273,6 +274,28 @@ pub extern "C" fn c2v_project_config_js() -> *const c_char {
 #[no_mangle]
 pub extern "C" fn c2v_project_capture_js(frame: c_uint) -> *const c_char {
     store(&PROJECT_JS, format!("window.__capture({frame})"))
+}
+
+/// Shim JS format mesin (video.json + scripts/mesin.js): membungkus
+/// siapkan/gambar jadi __getConfig/__capture/__setFrame + sintesis
+/// musik/SFX. Pointer statis ber-NUL, jangan dibebaskan.
+#[no_mangle]
+pub extern "C" fn c2v_mesin_shim_js() -> *const c_char {
+    mesin::SHIM_JS.as_ptr() as *const c_char
+}
+
+/// Config JSON format mesin dari isi video.json + durasi VO detik
+/// (0 bila tidak ada), atau "ERR:<pesan>".
+#[no_mangle]
+pub extern "C" fn c2v_mesin_config(spec: *const c_char, vo_duration: c_double) -> *const c_char {
+    if spec.is_null() {
+        return store(&PROJECT_JS, "ERR:video.json kosong".into());
+    }
+    let text = unsafe { std::ffi::CStr::from_ptr(spec) }.to_string_lossy();
+    match mesin::config_json(&text, vo_duration) {
+        Ok(cfg) => store(&PROJECT_JS, cfg),
+        Err(e) => store(&PROJECT_JS, format!("ERR:{e}")),
+    }
 }
 
 /// JS preview satu frame proyek (tanpa capture).

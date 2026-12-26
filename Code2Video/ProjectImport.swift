@@ -9,6 +9,10 @@ struct ImportedProject {
     var audioName: String?
     /// Gambar public/ sebagai data URI, kunci nama file + path relatif.
     var assets: [String: String] = [:]
+    /// Format mesin (video.json + scripts/mesin.js), bukan Remotion.
+    var isMesin: Bool = false
+    /// Mix musik+SFX hasil sintesis halaman sudah diambil jadi audioURL.
+    var mixFetched: Bool = false
 }
 
 enum ProjectImportError: LocalizedError {
@@ -55,8 +59,13 @@ enum ProjectImporter {
         guard let indexEntry = candidates.first,
               let matched = indexNames.first(where: { indexEntry.name.hasSuffix($0) })
         else {
+            // Bukan Remotion: coba format mesin (video.json +
+            // scripts/mesin.js) sebelum menyerah.
+            if let mesin = try importMesin(url: url, entries: entries, data: data) {
+                return mesin
+            }
             throw ProjectImportError.message(
-                "src/index.ts(x) tidak ditemukan di ZIP. Ini bukan proyek Remotion?")
+                "src/index.ts(x) tidak ditemukan di ZIP, dan bukan format mesin (video.json + scripts/mesin.js). Ini bukan proyek Remotion?")
         }
         let prefix = String(indexEntry.name.dropLast(matched.count))
         let projectName = prefix.split(separator: "/").last.map(String.init)
@@ -127,6 +136,85 @@ enum ProjectImporter {
         return ImportedProject(name: projectName, bundleJS: bundle,
                                audioURL: audioURL, audioName: audioName,
                                assets: assets)
+    }
+
+    /// Format mesin: video.json + scripts/mesin.js (+ assets/three.min.js,
+    /// assets/font.ttf, vo.mp3). Bundle = global spec/VO/font + three +
+    /// mesin.js + shim Rust (__getConfig/__capture/__setFrame, sintesis
+    /// musik+SFX jadi WAV yang diambil ProjectEngine).
+    /// Mengembalikan nil bila format ini tidak ada di ZIP.
+    private static func importMesin(url: URL, entries: [ZipEntry],
+                                    data: Data) throws -> ImportedProject? {
+        let names = entries.map(\.name).filter { !$0.contains("__MACOSX") }
+        let prefixes = names.compactMap { name -> String? in
+            guard name.hasSuffix("video.json") else { return nil }
+            let prefix = String(name.dropLast("video.json".count))
+            guard prefix.isEmpty || prefix.hasSuffix("/") else { return nil }
+            return names.contains(prefix + "scripts/mesin.js") ? prefix : nil
+        }.sorted { $0.count < $1.count }
+        guard let prefix = prefixes.first else { return nil }
+        func entry(_ rel: String) -> ZipEntry? {
+            entries.first { $0.name == prefix + rel }
+        }
+        guard let specEntry = entry("video.json"),
+              let mesinEntry = entry("scripts/mesin.js") else { return nil }
+        let spec = String(decoding: try extract(entry: specEntry, from: data),
+                          as: UTF8.self)
+        // Validasi ukuran/durasi sejak impor (pesan jelas, bukan gagal render).
+        let cfgCheck = spec.withCString {
+            String(cString: c2v_mesin_config($0, 0))
+        }
+        if cfgCheck.hasPrefix("ERR:") {
+            // Durasi mungkin hanya dari vo.mp3; ukuran tetap wajib valid.
+            let msg = String(cfgCheck.dropFirst(4))
+            if msg.contains("ukuran") {
+                throw ProjectImportError.message(msg)
+            }
+        }
+        let mesinJS = String(decoding: try extract(entry: mesinEntry, from: data),
+                             as: UTF8.self)
+        var threeJS = ""
+        var vendorMarker = ""
+        if let threeEntry = entry("assets/three.min.js") {
+            threeJS = String(decoding: try extract(entry: threeEntry, from: data),
+                             as: UTF8.self) + "\n"
+        } else {
+            // Pakai vendor three bawaan app lewat penanda shell.
+            vendorMarker = "/*c2v-three*/"
+        }
+        var fontB64 = "null"
+        if let fontEntry = entry("assets/font.ttf") {
+            fontB64 = "\"" + (try extract(entry: fontEntry, from: data))
+                .base64EncodedString() + "\""
+        }
+        // VO: vo.mp3 di akar proyek, cadangan audio.mp3 / mp3 pertama.
+        let voEntry = entry("vo.mp3") ?? entry("audio.mp3") ?? entries.first {
+            $0.name.hasPrefix(prefix) && !$0.name.dropFirst(prefix.count).contains("/")
+                && $0.name.lowercased().hasSuffix(".mp3")
+        }
+        var audioURL: URL?
+        var audioName: String?
+        var voB64 = "null"
+        if let voEntry {
+            let raw = try extract(entry: voEntry, from: data)
+            voB64 = "\"" + raw.base64EncodedString() + "\""
+            let tmp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("c2v-vo-\(Int(Date().timeIntervalSince1970)).mp3")
+            try raw.write(to: tmp)
+            audioURL = tmp
+            audioName = (voEntry.name as NSString).lastPathComponent
+        }
+        let specJSON = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shim = String(cString: c2v_mesin_shim_js())
+        let bundle = vendorMarker
+            + "window.__mesinSpec=\(specJSON);window.__mesinVoB64=\(voB64);"
+            + "window.__mesinFontB64=\(fontB64);\n"
+            + threeJS + mesinJS + "\n" + shim
+        let projectName = prefix.split(separator: "/").last.map(String.init)
+            ?? url.deletingPathExtension().lastPathComponent
+        return ImportedProject(name: projectName, bundleJS: bundle,
+                               audioURL: audioURL, audioName: audioName,
+                               assets: [:], isMesin: true)
     }
 
     /// Ekstrak satu entry: stored disalin, deflate di-inflate.
