@@ -141,6 +141,7 @@ final class RenderEngine: ObservableObject {
         writer.startSession(atSourceTime: .zero)
 
         statusText = "Render frame 0/\(totalFrames)…"
+        var pending: (Int, Task<CVPixelBuffer?, Never>)?
 
         for i in 0..<totalFrames {
             if cancelRequested {
@@ -178,35 +179,48 @@ final class RenderEngine: ObservableObject {
                 throw RenderError.jsError(String(dataURL.dropFirst(7)))
             }
             guard let comma = dataURL.firstIndex(of: ","),
-                  let pngData = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])),
-                  let buffer = MetalFrameConverter.shared.pixelBuffer(
-                      fromImageData: pngData, width: width, height: height,
-                      pool: adaptor.pixelBufferPool)
+                  let pngData = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...]))
             else {
                 writer.cancelWriting()
                 throw RenderError.badFrame
             }
-
-            let waitStart = Date()
-            while !input.isReadyForMoreMediaData {
-                if cancelRequested {
-                    writer.cancelWriting()
-                    try? FileManager.default.removeItem(at: outURL)
-                    throw RenderError.cancelled
-                }
-                if Date().timeIntervalSince(waitStart) > 10 {
-                    writer.cancelWriting()
-                    try? FileManager.default.removeItem(at: outURL)
-                    throw RenderError.writerFailed(
-                        "writer macet >10 detik di frame \(i) (status \(writer.status.rawValue): \(writer.error?.localizedDescription ?? "-"))")
-                }
-                try await Task.sleep(nanoseconds: 5_000_000)
+            // Pipeline: konversi frame ini jalan di background
+            // (Hybrid: genap Metal, ganjil CPU, paralel antar-frame),
+            // frame sebelumnya di-append sekarang — urutan dijaga.
+            let frameIndex = i
+            let pool = adaptor.pixelBufferPool
+            let conversion = Task.detached(priority: .userInitiated) {
+                MetalFrameConverter.shared.pixelBuffer(
+                    fromImageData: pngData, width: width, height: height,
+                    pool: pool, frameIndex: frameIndex)
             }
-            let time = CMTime(value: CMTimeValue(i), timescale: CMTimeScale(fps))
-            if !adaptor.append(buffer, withPresentationTime: time) {
-                writer.cancelWriting()
-                throw RenderError.writerFailed(writer.error?.localizedDescription ?? "append frame gagal")
+            if let pending {
+                let waitStart = Date()
+                while !input.isReadyForMoreMediaData {
+                    if cancelRequested {
+                        writer.cancelWriting()
+                        try? FileManager.default.removeItem(at: outURL)
+                        throw RenderError.cancelled
+                    }
+                    if Date().timeIntervalSince(waitStart) > 10 {
+                        writer.cancelWriting()
+                        try? FileManager.default.removeItem(at: outURL)
+                        throw RenderError.writerFailed(
+                            "writer macet >10 detik di frame \(pending.0) (status \(writer.status.rawValue): \(writer.error?.localizedDescription ?? "-"))")
+                    }
+                    try await Task.sleep(nanoseconds: 5_000_000)
+                }
+                guard let buffer = await pending.1.value else {
+                    writer.cancelWriting()
+                    throw RenderError.badFrame
+                }
+                let time = CMTime(value: CMTimeValue(pending.0), timescale: CMTimeScale(fps))
+                if !adaptor.append(buffer, withPresentationTime: time) {
+                    writer.cancelWriting()
+                    throw RenderError.writerFailed(writer.error?.localizedDescription ?? "append frame gagal")
+                }
             }
+            pending = (frameIndex, conversion)
 
             progress = Double(i + 1) / Double(totalFrames)
             if i % 5 == 0 || i == totalFrames - 1 {
@@ -214,6 +228,20 @@ final class RenderEngine: ObservableObject {
             }
         }
 
+        if let pending {
+            while !input.isReadyForMoreMediaData {
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+            guard let buffer = await pending.1.value else {
+                writer.cancelWriting()
+                throw RenderError.badFrame
+            }
+            let time = CMTime(value: CMTimeValue(pending.0), timescale: CMTimeScale(fps))
+            if !adaptor.append(buffer, withPresentationTime: time) {
+                writer.cancelWriting()
+                throw RenderError.writerFailed(writer.error?.localizedDescription ?? "append frame gagal")
+            }
+        }
         statusText = "Menyelesaikan file…"
         input.markAsFinished()
         await writer.finishWriting()
@@ -290,9 +318,11 @@ final class RenderEngine: ObservableObject {
 final class MetalFrameConverter {
     static let shared = MetalFrameConverter()
 
-    /// Pilihan mesin dari UI: true = Metal (GPU), false = Standar (CPU).
-    /// Diset RenderEngine/ProjectEngine sebelum render mulai.
-    var preferMetal = true
+    /// Pilihan mesin dari Setting: metal / cpu / hybrid.
+    /// Hybrid: frame genap Metal, ganjil CPU, konversi dua frame
+    /// berurutan jalan paralel (pipeline), append tetap urut.
+    /// UNSTABLE: beban ganda bisa bikin panas/stutter di render panjang.
+    var mode: String = "metal"
 
     private let device: MTLDevice?
     private let commandQueue: MTLCommandQueue?
@@ -344,8 +374,9 @@ final class MetalFrameConverter {
 
     /// Frame capture -> pixel buffer siap append. nil = frame rusak.
     func pixelBuffer(fromImageData data: Data, width: Int, height: Int,
-                     pool: CVPixelBufferPool?) -> CVPixelBuffer? {
-        if preferMetal, let ciContext, let commandQueue,
+                     pool: CVPixelBufferPool?, frameIndex: Int = 0) -> CVPixelBuffer? {
+        let useMetal = mode == "metal" || (mode == "hybrid" && frameIndex % 2 == 0)
+        if useMetal, let ciContext, let commandQueue,
            let image = CIImage(data: data),
            image.extent.width > 0, image.extent.height > 0,
            let buffer = makeBuffer(width: width, height: height, pool: pool) {

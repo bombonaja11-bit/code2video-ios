@@ -251,8 +251,10 @@ private extension View {
 
 struct ContentView: View {
     @AppStorage(L10n.storageKey) private var appLanguage: String = Lang.id.rawValue
-    /// Mesin render: "metal" (GPU, default) atau "cpu" (Standar).
+    /// Mesin render: "metal" (default), "cpu", atau "hybrid" (unstable).
+    /// Dipilih di menu Setting (gear), bukan di layar utama.
     @AppStorage("renderEngine") private var renderEngineChoice: String = "metal"
+    @State private var showSettings = false
     private var lang: Lang { Lang(rawValue: appLanguage) ?? .id }
     private func t(_ id: String, _ en: String) -> String { L10n.t(id, en, lang: lang) }
 
@@ -295,7 +297,6 @@ struct ContentView: View {
                     header
                     modeSwitch
                     statsStrip
-                    enginePicker
                     Group {
                     if mode == "zip" {
                         projectSection
@@ -356,6 +357,7 @@ struct ContentView: View {
                           allowedContentTypes: [.zip, .data, UTType(filenameExtension: "zip") ?? .data]) { result in
                 handleZipPick(result)
             }
+            .sheet(isPresented: $showSettings) { settingsSheet }
             .sheet(isPresented: $showShare) {
                 if let url = mode == "zip" ? projectResultURL : resultURL {
                     ShareSheet(items: [url])
@@ -377,7 +379,7 @@ struct ContentView: View {
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 6) {
-                Text("0.1.3 beta")
+                Text("0.1.4 beta")
                     .font(.system(.caption2, design: .monospaced).weight(.medium))
                     .foregroundStyle(Theme.accent)
                     .padding(.horizontal, 8)
@@ -386,7 +388,17 @@ struct ContentView: View {
                     .background(Theme.accentSoft)
                     .clipShape(Capsule())
                     .overlay(Capsule().stroke(Theme.accent.opacity(0.55), lineWidth: 1))
-                languagePill
+                Button { showSettings = true } label: {
+                    Image(systemName: "gearshape.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.secondary)
+                        .frame(width: 36, height: 36)
+                        .background(.ultraThinMaterial)
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(t("Pengaturan", "Settings"))
                 HStack(spacing: 6) {
                     Circle()
                         .fill(folderZips.isEmpty ? Theme.muted : Theme.accent)
@@ -478,8 +490,37 @@ struct ContentView: View {
         .accessibilityAddTraits(mode == value ? [.isSelected] : [])
     }
 
-    /// Pilihan mesin render: Metal (GPU) vs Standar (CPU), tampil di
-    /// kedua mode sebelum tombol render, tersimpan @AppStorage.
+    /// Menu Setting: bahasa + mesin render (Metal/Standar/Hybrid).
+    private var settingsSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(t("Bahasa", "Language"))
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(Theme.muted)
+                        languagePill
+                    }
+                    enginePicker
+                    Spacer()
+                }
+                .padding(20)
+            }
+            .background(AmbientBackground())
+            .foregroundStyle(Theme.text)
+            .navigationTitle(t("Pengaturan", "Settings"))
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(t("Selesai", "Done")) { showSettings = false }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .presentationDetents([.medium, .large])
+    }
+
+    /// Pilihan mesin render di Setting. Hybrid diberi peringatan
+    /// unstable yang jelas sebelum dipilih.
     private var enginePicker: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -493,23 +534,38 @@ struct ContentView: View {
             Picker(t("Mesin render", "Render engine"), selection: $renderEngineChoice) {
                 Text(t("Metal (GPU)", "Metal (GPU)")).tag("metal")
                 Text(t("Standar (CPU)", "Standard (CPU)")).tag("cpu")
+                Text(t("Hybrid ⚠", "Hybrid ⚠")).tag("hybrid")
             }
             .pickerStyle(.segmented)
             .accessibilityLabel(t("Mesin render", "Render engine"))
-            Text(renderEngineChoice == "metal"
-                 ? t("Konversi frame di GPU, lebih cepat dan hemat baterai.",
-                     "Frame conversion on the GPU, faster and easier on battery.")
-                 : t("Konversi frame di CPU, jalur lama yang paling kompatibel.",
-                     "Frame conversion on the CPU, the older most-compatible path."))
-                .font(.caption)
-                .foregroundStyle(Theme.secondary)
+            if renderEngineChoice == "hybrid" {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(t("Tidak stabil (unstable): Metal + CPU jalan barengan. Bisa lebih panas, stutter, atau gagal di render panjang. Pakai Metal untuk hasil aman.",
+                           "Unstable: Metal + CPU run together. May run hotter, stutter, or fail on long renders. Use Metal for safe results."))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
+                }
+                .padding(10)
+                .background(Color.orange.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            } else {
+                Text(renderEngineChoice == "metal"
+                     ? t("Konversi frame di GPU, lebih cepat dan hemat baterai.",
+                         "Frame conversion on the GPU, faster and easier on battery.")
+                     : t("Konversi frame di CPU, jalur lama yang paling kompatibel.",
+                         "Frame conversion on the CPU, the older most-compatible path."))
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+            }
         }
         .padding(12)
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.hairline, lineWidth: 1))
         .onChange(of: renderEngineChoice) { _, value in
-            MetalFrameConverter.shared.preferMetal = value == "metal"
+            MetalFrameConverter.shared.mode = value
         }
     }
 
@@ -1239,7 +1295,7 @@ struct ContentView: View {
     }
 
     private func startProjectRender() {
-        MetalFrameConverter.shared.preferMetal = renderEngineChoice == "metal"
+        MetalFrameConverter.shared.mode = renderEngineChoice
         projectResultURL = nil
         Task {
             do {
@@ -1313,7 +1369,7 @@ struct ContentView: View {
     // MARK: - Actions
 
     private func startRender() {
-        MetalFrameConverter.shared.preferMetal = renderEngineChoice == "metal"
+        MetalFrameConverter.shared.mode = renderEngineChoice
         resultURL = nil
         let html = code
         let width = resolution.width
