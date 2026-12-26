@@ -9,6 +9,7 @@
 //! manual dan capture JPEG supaya transfer dari WKWebView kecil.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::zip::json_escape;
 
@@ -47,8 +48,69 @@ try{if(window.FontFace&&!window.__c2vFontPatched){window.__c2vFontPatched=true;
 // render ulang frame preview terakhir, kalau tidak preview hitam
 // sampai user menggeser scrubber.
 window.__previewFrame=null;window.__rendering=false;window.__rerenderQueued=false;
+// Vendor three memasang window.__THREE; proyek/mesin yang memakai
+// global THREE (tanpa import / tanpa three.min.js lokal) harus jalan.
+if(window.__THREE&&!window.THREE)window.THREE=window.__THREE;
+// delayRender/continueRender: handle pending dicatat; __capture
+// menunggu sampai kosong (frame awal tidak hitam), continueRender
+// saat render tidak memicu rerender (anti loop tak berujung).
+window.__delayHandles={};window.__delaySeq=0;window.__continueRerenders=0;
+function __delayPending(){return Object.keys(window.__delayHandles);}
+function __delayRender(label){
+  var id=++window.__delaySeq;
+  window.__delayHandles[id]={label:label===undefined?'':String(label),at:Date.now()};
+  return id;}
+function __continueRender(handle){
+  if(handle===undefined||handle===null){
+    // continueRender() tanpa handle: lepaskan semua (perilaku lama
+    // proyek yang mengabaikan handle), tapi jangan rerender saat render.
+    var had=__delayPending().length>0;window.__delayHandles={};
+    if(had&&!window.__rendering)__queueRerender();return;}
+  if(!(handle in window.__delayHandles))return;
+  delete window.__delayHandles[handle];
+  if(__delayPending().length===0&&!window.__rendering)__queueRerender();}
+window.__pendingDelayCount=function(){return __delayPending().length;};
+// Aset import: id unik per path; nilai dari __assets (path penuh,
+// tanpa src//public/), basename hanya bila tidak ambigu.
+function __assetValue(path){
+  var a=window.__assets||{};
+  var cands=[path,path.replace(/^src\//,''),path.replace(/^public\//,''),
+    'public/'+path.replace(/^public\//,'')];
+  for(var i=0;i<cands.length;i++)if(a[cands[i]])return a[cands[i]];
+  var base=String(path).split('/').pop(),vals={};
+  Object.keys(a).forEach(function(k){
+    if(k===base||k.slice(-base.length-1)==='/'+base)vals[a[k]]=k;});
+  var uniq=Object.keys(vals);
+  if(uniq.length===1)return uniq[0];
+  if(uniq.length>1)throw new Error('Aset \''+path+'\' ambigu: ada beberapa file bernama \''+base+'\' di ZIP; pindahkan aset ini ke public/ dengan path unik atau ganti nama salah satunya');
+  throw new Error('Aset \''+path+'\' tidak ditemukan di ZIP (tidak ada di __assets). Pindahkan file ke public/ (staticFile) atau pastikan file ikut ter-zip; import aset dari src/ hanya jalan bila file-nya tersedia sebagai aset public');}
+function __decorateClass(decorators,ctor){
+  var result=ctor;
+  decorators.forEach(function(d){
+    if(typeof d!=='function')throw new Error('decorator class bukan fungsi: '+String(d));
+    var r=d(result);if(r!==undefined&&r!==null)result=r;});
+  return result;}
+function __decorateMember(target,key,decorators){
+  decorators.forEach(function(d){
+    if(typeof d!=='function')throw new Error('decorator member \''+key+'\' bukan fungsi: '+String(d));
+    var desc=Object.getOwnPropertyDescriptor(target,key);
+    var r=d(target,key,desc);
+    if(r&&typeof r==='object')Object.defineProperty(target,key,r);});}
+var __importMeta={url:(typeof location!=='undefined'&&location.href)||'about:blank',
+  env:{MODE:'production',DEV:false,PROD:true,SSR:false,BASE_URL:'/'},
+  glob:function(){return{};},globEager:function(){return{};},
+  resolve:function(spec){return String(spec);}};
+function __dynImportExpr(value){
+  if(typeof value==='string'&&(window.__modules&&__modules[value]||
+     ['remotion','react','react-dom','react-dom/client','three',
+      '@react-three/fiber','@remotion/three','@remotion/media-utils',
+      '@remotion/google-fonts'].indexOf(value)>=0))
+    return __dynImport(value);
+  return Promise.reject(new Error('dynamic import non-literal \''+String(value)+'\' tidak bisa di-resolve saat bundle di HP; pakai string literal, mis. import(\'./Lazy\')'));}
 function __queueRerender(){
   if(window.__previewFrame===null||window.__rerenderQueued)return;
+  if(++window.__continueRerenders>50){
+    window.__lastFrameError='rerender berantai >50x dihentikan (continueRender/setState loop?)';return;}
   window.__rerenderQueued=true;
   setTimeout(function(){window.__rerenderQueued=false;
     if(window.__previewFrame!==null&&!window.__rendering){
@@ -64,6 +126,7 @@ function __hook(init){
 }
 var React={
   createElement:function(t,p){return __h(t,p,[].slice.call(arguments,2));},
+  createRef:function(){return{current:null};},
   Fragment:'__fragment',
   useRef:function(init){return __hook(function(){return{current:init===undefined?null:init};});},
   useState:function(init){var s=__hook(function(){return{v:typeof init==='function'?init():init};});
@@ -310,6 +373,37 @@ function spring(opts){
   if(cfg.overshootClamping)v=__clamp01(v);
   return from+(to-from)*v;
 }
+function __parseColor(c){
+  if(typeof c!=='string')throw new Error('interpolateColors: warna bukan string: '+String(c));
+  c=c.trim().toLowerCase();
+  var named={transparent:[0,0,0,0],black:[0,0,0,1],white:[255,255,255,1],
+    red:[255,0,0,1],green:[0,128,0,1],blue:[0,0,255,1],yellow:[255,255,0,1],
+    orange:[255,165,0,1],purple:[128,0,128,1],pink:[255,192,203,1],
+    gray:[128,128,128,1],grey:[128,128,128,1],cyan:[0,255,255,1],
+    magenta:[255,0,255,1],lime:[0,255,0,1],brown:[165,42,42,1]};
+  if(named[c])return named[c].slice();
+  var m=c.match(/^#([0-9a-f]{3,8})$/);
+  if(m){var h=m[1];
+    if(h.length===3||h.length===4)h=h.split('').map(function(x){return x+x;}).join('');
+    if(h.length===6)h+='ff';
+    if(h.length!==8)throw new Error('interpolateColors: warna hex tidak valid: '+c);
+    return [parseInt(h.slice(0,2),16),parseInt(h.slice(2,4),16),
+      parseInt(h.slice(4,6),16),parseInt(h.slice(6,8),16)/255];}
+  m=c.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\/\s]+([\d.]+%?))?\s*\)$/);
+  if(m){var a=m[4]===undefined?1:parseFloat(m[4]);
+    if(m[4]&&m[4].indexOf('%')>=0)a/=100;
+    return [parseFloat(m[1]),parseFloat(m[2]),parseFloat(m[3]),a];}
+  throw new Error('interpolateColors: format warna belum didukung: '+c+' (pakai #hex atau rgb()/rgba())');}
+function interpolateColors(input,inputRange,outputRange,opts){
+  opts=opts||{};
+  var colors=outputRange.map(__parseColor);
+  var channels=[0,1,2,3].map(function(ch){
+    return interpolate(input,inputRange,colors.map(function(c){return c[ch];}),
+      {easing:opts.easing,extrapolateLeft:'clamp',extrapolateRight:'clamp'});});
+  var r=Math.round(channels[0]),g=Math.round(channels[1]),b=Math.round(channels[2]);
+  var a=Math.max(0,Math.min(1,channels[3]));
+  return a>=1?'rgb('+r+', '+g+', '+b+')'
+    :'rgba('+r+', '+g+', '+b+', '+(Math.round(a*1000)/1000)+')';}
 function __seqOffset(){var s=0;window.__seqStack.forEach(function(v){s+=v;});return s;}
 function __videoStub(props){
   // Video eksternal tidak di-decode per frame di HP: tampilkan poster
@@ -325,6 +419,10 @@ function __videoStub(props){
 var Remotion={
   registerRoot:function(root){window.__root=root;},
   Composition:function(props){return{__composition:props};},
+  Still:function(props){var p={};for(var k in props)p[k]=props[k];
+    p.fps=props.fps||30;p.durationInFrames=1;p.__still=true;
+    return{__composition:p};},
+  Folder:function(props){return props.children;},
   AbsoluteFill:function(props){
     var p={};for(var k in props)p[k]=props[k];
     var style={position:'absolute',top:0,left:0,right:0,bottom:0,width:'100%',height:'100%'};
@@ -345,20 +443,22 @@ var Remotion={
     }finally{window.__seqStack.pop();}
   },
   Audio:function(props){if(props.src&&!window.__audioSrc)window.__audioSrc=props.src;return null;},
+  Html5Audio:function(props){if(props.src&&!window.__audioSrc)window.__audioSrc=props.src;return null;},
   Video:function(props){return __videoStub(props);},
+  Html5Video:function(props){return __videoStub(props);},
   OffthreadVideo:function(props){return __videoStub(props);},
   Img:function(props){return __h('img',props,[]);},
   IFrame:function(props){return __h('iframe',props,[]);},
   staticFile:function(p){
-    var a=window.__assets||{};
-    if(a[p])return a[p];
-    var base=String(p).split('/').pop();
-    if(a[base])return a[base];
-    return p;
+    try{return __assetValue(String(p).replace(/^\//,''));}
+    catch(e){
+      if(/ambigu/.test(e.message))throw e;
+      return p;}
   },
   useCurrentFrame:function(){return window.__frame-__seqOffset();},
   useVideoConfig:function(){return window.__config||{width:1080,height:1920,fps:30,durationInFrames:1,id:'Episode'};},
   interpolate:interpolate,
+  interpolateColors:interpolateColors,
   spring:spring,
   Easing:Easing,
   random:function(seed){
@@ -366,8 +466,8 @@ var Remotion={
     for(var i=0;i<str.length;i++)s=(s*31+str.charCodeAt(i))>>>0;
     s=(s*16807)%2147483647;return s/2147483647;
   },
-  delayRender:function(){return 1;},
-  continueRender:function(){__queueRerender();},
+  delayRender:__delayRender,
+  continueRender:__continueRender,
   cancelRender:function(err){throw err;},
   getInputProps:function(){return {};},
   Loop:function(props){
@@ -422,6 +522,7 @@ function __require(id){
   if(id==='react-dom'||id==='react-dom/client')return{createRoot:function(){return{render:function(){}};},render:function(){}};
   if(id==='three'){
     if(!window.__THREE)throw new Error('three.js vendor belum dimuat di app');
+    if(!window.THREE)window.THREE=window.__THREE;
     return window.__THREE;
   }
   if(id.indexOf('three/examples/')===0||id.indexOf('three/addons/')===0){
@@ -988,6 +1089,7 @@ function __fitRoot(){
 if(typeof window.addEventListener==='function')
   window.addEventListener('resize',__fitRoot);
 window.__setFrame=function(f){
+  if(!window.__rerenderQueued)window.__continueRerenders=0;
   window.__previewFrame=f;window.__rendering=true;
   try{
   window.__frame=f;window.__hookIdx=0;window.__effects=[];window.__seqStack=[];window.__bundleError=window.__bundleError||null;window.__assets=window.__assets||{};
@@ -1011,15 +1113,38 @@ function __dynImport(id){try{return Promise.resolve(__require(id));}
   __renderThree();
   }finally{window.__rendering=false;}
 };
+function __captureNow(f){
+  window.__setFrame(f);
+  var canvas=__composite();
+  var url=canvas.toDataURL('image/jpeg',0.85);
+  if(!url||url.length<100)return 'ERR:capture-kosong:'+String(url).slice(0,40);
+  return url;}
 window.__capture=function(f){
   try{
-    window.__setFrame(f);
-    var canvas=__composite();
-    var url=canvas.toDataURL('image/jpeg',0.85);
-    if(!url||url.length<100)return 'ERR:capture-kosong:'+String(url).slice(0,40);
-    return url;
+    var first=__captureNow(f);
+    if(__delayPending().length===0)return first;
+    // Ada delayRender pending (font/gambar/siapkan async): tunggu
+    // sampai continueRender, lalu render ulang frame yang sama.
+    // Mengembalikan Promise HANYA dalam kasus ini; capture biasa
+    // tetap string sinkron seperti kontrak native sekarang.
+    return new Promise(function(resolve){
+      var t0=Date.now();
+      (function poll(){
+        try{
+          if(__delayPending().length===0){resolve(__captureNow(f));return;}
+          if(Date.now()-t0>25000){
+            var labels=__delayPending().map(function(id){
+              return window.__delayHandles[id].label||id;}).join(', ');
+            resolve('ERR:delayRender tidak selesai dalam 25 detik (handle: '+labels+'); continueRender tidak dipanggil');
+            return;}
+          setTimeout(poll,16);
+        }catch(e){resolve('ERR:js:'+__errText(e));}
+      })();
+    });
   }catch(e){return 'ERR:js:'+__errText(e);}
 };
+// Alias async eksplisit untuk native yang bisa menunggu Promise.
+window.__captureAsync=function(f){return Promise.resolve(window.__capture(f));};
 "#;
 
 // ---------------------------------------------------------------------
@@ -1116,13 +1241,16 @@ fn parse_manifest(json: &str) -> Result<HashMap<String, String>, String> {
 // Scanner/transformer modul
 // ---------------------------------------------------------------------
 struct Scanner {
-    chars: Vec<char>,
+    // Rc: lookahead (generic arrow, type assertion, regex di params)
+    // meng-clone Scanner; dengan Vec itu O(n) per cek -> O(n^2) modul
+    // besar. Rc membuat clone O(1).
+    chars: Rc<Vec<char>>,
     pos: usize,
 }
 
 impl Scanner {
     fn new(s: &str) -> Self {
-        Scanner { chars: s.chars().collect(), pos: 0 }
+        Scanner { chars: Rc::new(s.chars().collect()), pos: 0 }
     }
     fn peek(&self) -> Option<char> {
         self.chars.get(self.pos).copied()
@@ -1259,6 +1387,171 @@ fn skip_decorators(sc: &mut Scanner) {
     }
 }
 
+/// Span mentah decorator berurutan di posisi '@' (untuk diteruskan ke
+/// transform_code yang menjalankan semantiknya).
+fn read_decorators_raw(sc: &mut Scanner) -> String {
+    let start = sc.pos;
+    skip_decorators(sc);
+    sc.chars[start..sc.pos].iter().collect()
+}
+
+/// Lewati ekspresi {...} seimbang mentah (isi JSX attr/children):
+/// string/template/komentar/regex/JSX bersarang dikenali.
+fn skip_balanced_expr_raw(sc: &mut Scanner, depth: usize) -> bool {
+    if sc.peek() != Some('{') || depth > 400 { return false; }
+    sc.bump();
+    let mut brace = 1i32;
+    let mut prev_sig: Option<char> = Some('{');
+    let mut prev_ident = String::new();
+    while let Some(c) = sc.peek() {
+        match c {
+            '"' | '\'' | '`' => { copy_string_like(sc); prev_sig = Some(c); prev_ident.clear(); }
+            '/' if sc.peek_at(1) == Some('/') || sc.peek_at(1) == Some('*') => {
+                sc.skip_ws_comments();
+            }
+            '/' if regex_allowed(prev_sig, &prev_ident) => {
+                copy_regex(sc); prev_sig = Some('/'); prev_ident.clear();
+            }
+            '<' if jsx_allowed(prev_sig, &prev_ident)
+                && (sc.peek_at(1).map(is_ident_start).unwrap_or(false)
+                    || sc.peek_at(1) == Some('>'))
+                && !generic_arrow_ahead(sc) =>
+            {
+                if skip_jsx_raw(sc, depth + 1) {
+                    prev_sig = Some(')'); prev_ident.clear();
+                } else {
+                    sc.bump(); prev_sig = Some('<'); prev_ident.clear();
+                }
+            }
+            '{' => { brace += 1; sc.bump(); prev_sig = Some('{'); prev_ident.clear(); }
+            '}' => {
+                brace -= 1; sc.bump();
+                if brace == 0 { return true; }
+                prev_sig = Some('}'); prev_ident.clear();
+            }
+            _ if is_ident_start(c) => {
+                prev_ident = sc.read_ident();
+                prev_sig = prev_ident.chars().last();
+            }
+            _ => {
+                sc.bump();
+                if !c.is_whitespace() {
+                    prev_sig = Some(c);
+                    if c != '.' { prev_ident.clear(); }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Lewati satu elemen JSX mentah di posisi '<'. False (posisi
+/// dipulihkan) bila ternyata bukan JSX (mis. generik/perbandingan).
+fn skip_jsx_raw(sc: &mut Scanner, depth: usize) -> bool {
+    if depth > 200 { return false; }
+    let save = sc.pos;
+    sc.bump(); // <
+    if sc.peek() == Some('>') {
+        sc.bump();
+        return skip_jsx_children_raw(sc, depth);
+    }
+    let mut tag = String::new();
+    while let Some(c) = sc.peek() {
+        if c.is_alphanumeric() || matches!(c, '_' | '$' | '.' | '-' | ':') {
+            tag.push(c); sc.bump();
+        } else { break; }
+    }
+    if tag.is_empty() { sc.pos = save; return false; }
+    // Komponen generik <List<Item> ... />
+    if sc.peek() == Some('<') && !skip_balanced_angle(sc) {
+        sc.pos = save; return false;
+    }
+    loop {
+        sc.skip_ws_comments();
+        match sc.peek() {
+            Some('/') if sc.peek_at(1) == Some('>') => { sc.pos += 2; return true; }
+            Some('>') => { sc.bump(); return skip_jsx_children_raw(sc, depth); }
+            Some('{') => {
+                if !skip_balanced_expr_raw(sc, depth + 1) { sc.pos = save; return false; }
+            }
+            Some(c) if is_ident_start(c) => {
+                while let Some(ch) = sc.peek() {
+                    if ch.is_alphanumeric() || matches!(ch, '_' | '$' | '-' | ':') {
+                        sc.bump();
+                    } else { break; }
+                }
+                sc.skip_ws_comments();
+                if sc.peek() == Some('=') {
+                    sc.bump(); sc.skip_ws_comments();
+                    match sc.peek() {
+                        Some('"') | Some('\'') => { sc.read_string(); }
+                        Some('{') => {
+                            if !skip_balanced_expr_raw(sc, depth + 1) {
+                                sc.pos = save; return false;
+                            }
+                        }
+                        _ => { sc.pos = save; return false; }
+                    }
+                }
+            }
+            _ => { sc.pos = save; return false; }
+        }
+    }
+}
+
+fn skip_jsx_children_raw(sc: &mut Scanner, depth: usize) -> bool {
+    loop {
+        match sc.peek() {
+            None => return false,
+            Some('<') if sc.peek_at(1) == Some('/') => {
+                sc.pos += 2;
+                while let Some(c) = sc.peek() {
+                    sc.bump();
+                    if c == '>' { break; }
+                }
+                return true;
+            }
+            Some('<') if sc.peek_at(1).map(is_ident_start).unwrap_or(false)
+                || sc.peek_at(1) == Some('>') =>
+            {
+                if !skip_jsx_raw(sc, depth + 1) { sc.bump(); }
+            }
+            Some('{') => {
+                if !skip_balanced_expr_raw(sc, depth + 1) { return false; }
+            }
+            Some(_) => { sc.bump(); }
+        }
+    }
+}
+
+/// Akhir span deklarasi namespace mentah; sc tepat setelah kata
+/// `namespace`. None bila bukan pola namespace Nama(.Nama)* { ... }.
+fn namespace_raw_end(sc: &Scanner) -> Option<usize> {
+    let mut tmp = Scanner { chars: sc.chars.clone(), pos: sc.pos };
+    loop {
+        tmp.skip_ws_comments();
+        if !tmp.peek().map(is_ident_start).unwrap_or(false) {
+            return None;
+        }
+        tmp.read_ident();
+        tmp.skip_ws_comments();
+        if tmp.peek() == Some('.') {
+            tmp.bump();
+            continue;
+        }
+        break;
+    }
+    tmp.skip_ws_comments();
+    if tmp.peek() != Some('{') {
+        return None;
+    }
+    if skip_balanced_expr_raw(&mut tmp, 0) {
+        Some(tmp.pos)
+    } else {
+        None
+    }
+}
+
 /// enum TS -> objek JS. Nilai numerik auto-increment + reverse mapping,
 /// string/computed sederhana dipertahankan.
 fn parse_enum(sc: &mut Scanner, name: &str) -> String {
@@ -1297,23 +1590,49 @@ fn parse_enum(sc: &mut Scanner, name: &str) -> String {
             _ => { sc.bump(); }
         }
     }
-    let mut out = String::from("(()=>{const o={};let n=0;");
+    // Merge deklarasi enum berulang + self-reference: objek lama
+    // dipakai ulang (typeof guard untuk deklarasi pertama), nama enum
+    // dan member sebelumnya terikat lokal di IIFE sehingga
+    // enum E{A=1,B=A+1} dan B=E.A+1 jalan.
+    let mut out = String::from("((__o)=>{let n=0;");
+    out.push_str("Object.keys(__o).forEach(function(k){if(typeof __o[k]==='number')n=Math.max(n,__o[k]+1);});");
+    if !name.is_empty() && is_ident_start(name.chars().next().unwrap_or(' ')) {
+        out.push_str(&format!("const {name}=__o;"));
+    }
+    const RESERVED: &[&str] = &["default", "new", "delete", "typeof", "void",
+        "in", "of", "instanceof", "return", "class", "function", "var",
+        "let", "const", "enum", "extends", "super", "this", "null",
+        "true", "false", "if", "else", "for", "while", "do", "switch",
+        "case", "break", "continue", "try", "catch", "finally", "throw"];
+    let mut declared: Vec<String> = Vec::new();
     for (m, val) in members {
         match val {
             Some(v) => {
                 let v = transform_code(&v, false, &HashMap::new()).unwrap_or(v);
                 out.push_str(&format!(
-                    "o['{}']=({});if(typeof o['{}']==='number'){{n=o['{}']+1;o[o['{}']]='{}';}}",
+                    "__o['{}']=({});if(typeof __o['{}']==='number'){{n=__o['{}']+1;__o[__o['{}']]='{}';}}",
                     json_escape(&m), v.trim(), json_escape(&m), json_escape(&m),
                     json_escape(&m), json_escape(&m)));
             }
             None => {
-                out.push_str(&format!("o['{}']=n;o[n]='{}';n++;",
+                out.push_str(&format!("__o['{}']=n;__o[n]='{}';n++;",
                     json_escape(&m), json_escape(&m)));
             }
         }
+        if m != name && !declared.contains(&m) && !RESERVED.contains(&m.as_str())
+            && m.chars().next().map(is_ident_start).unwrap_or(false)
+            && m.chars().all(is_ident_part)
+        {
+            declared.push(m.clone());
+            out.push_str(&format!("const {m}=__o['{}'];", json_escape(&m)));
+        }
     }
-    out.push_str("return o;})()");
+    if !name.is_empty() {
+        out.push_str(&format!(
+            "return __o;}})(typeof {name}!=='undefined'&&{name}||{{}})"));
+    } else {
+        out.push_str("return __o;})({})");
+    }
     out
 }
 
@@ -1421,6 +1740,24 @@ fn transform_namespace(
     is_tsx: bool,
     resolve: &dyn Fn(&str) -> Result<String, String>,
 ) -> Result<(String, String), String> {
+    thread_local! {
+        static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let depth = DEPTH.with(|d| { let v = d.get() + 1; d.set(v); v });
+    if depth > 64 {
+        DEPTH.with(|d| d.set(d.get() - 1));
+        return Err("namespace bersarang terlalu dalam (>64)".into());
+    }
+    let result = transform_namespace_inner(sc, is_tsx, resolve);
+    DEPTH.with(|d| d.set(d.get() - 1));
+    result
+}
+
+fn transform_namespace_inner(
+    sc: &mut Scanner,
+    is_tsx: bool,
+    resolve: &dyn Fn(&str) -> Result<String, String>,
+) -> Result<(String, String), String> {
     sc.skip_ws_comments();
     let mut parts: Vec<String> = Vec::new();
     loop {
@@ -1451,6 +1788,17 @@ fn transform_namespace(
             '/' if regex_allowed(prev_sig, &prev_ident) => {
                 copy_regex(sc); prev_sig = Some('/'); prev_ident.clear();
             }
+            '<' if is_tsx && jsx_allowed(prev_sig, &prev_ident)
+                && (sc.peek_at(1).map(is_ident_start).unwrap_or(false)
+                    || sc.peek_at(1) == Some('>'))
+                && !generic_arrow_ahead(sc) =>
+            {
+                if skip_jsx_raw(sc, 0) {
+                    prev_sig = Some(')'); prev_ident.clear();
+                } else {
+                    sc.bump(); prev_sig = Some('<'); prev_ident.clear();
+                }
+            }
             '{' => { depth += 1; sc.bump(); prev_sig = Some('{'); prev_ident.clear(); }
             '}' => {
                 depth -= 1;
@@ -1478,7 +1826,7 @@ fn transform_namespace(
         js.push_str(&format!("{path}={path}||{{}};"));
     }
     js.push_str(&format!(
-        "(function(){{var exports={{}};{body}\nObject.assign({path},exports);}})();"));
+        "(function(exports){{{body}\n}})({path});"));
     Ok((root, js))
 }
 
@@ -1532,9 +1880,37 @@ fn transform_module(
             prev_ident.clear();
             continue;
         }
+        if c == '<' && is_tsx && jsx_allowed(prev_sig, &prev_ident)
+            && (sc.peek_at(1).map(is_ident_start).unwrap_or(false)
+                || sc.peek_at(1) == Some('>'))
+            && !generic_arrow_ahead(&sc)
+        {
+            // Elemen JSX disalin mentah: tanpa ini </div> dibaca
+            // sebagai regex dan menelan export/import berikutnya.
+            let start = sc.pos;
+            if skip_jsx_raw(&mut sc, 0) {
+                stripped.extend(&sc.chars[start..sc.pos]);
+                prev_sig = Some(')');
+                prev_ident.clear();
+                continue;
+            }
+        }
         if is_ident_start(c) {
             let start = sc.pos;
             let ident = sc.read_ident();
+            if ident == "namespace" && prev_sig != Some('.') {
+                // Namespace lokal disalin mentah utuh: export di
+                // dalamnya adalah member namespace, bukan export
+                // modul (dulu ter-hoist ke modul dan isi namespace
+                // hilang saat runtime).
+                if let Some(end) = namespace_raw_end(&sc) {
+                    stripped.extend(&sc.chars[start..end]);
+                    sc.pos = end;
+                    prev_sig = Some('}');
+                    prev_ident.clear();
+                    continue;
+                }
+            }
             if ident == "import"
                 && prev_sig != Some('.')
                 && {
@@ -1561,6 +1937,7 @@ fn transform_module(
                     sc.pos = save;
                 }
                 // import type ... (tapi `import type from 'x'` = default bernama type)
+                let mut type_only = false;
                 let save = sc.pos;
                 if sc.peek().map(is_ident_start).unwrap_or(false) {
                     let w = sc.read_ident();
@@ -1577,7 +1954,9 @@ fn transform_module(
                             }
                             _ => false,
                         };
-                        if !is_type_only {
+                        if is_type_only {
+                            type_only = true;
+                        } else {
                             sc.pos = save;
                         }
                     } else {
@@ -1588,7 +1967,9 @@ fn transform_module(
                 let mut named: Vec<(String, String)> = Vec::new();
                 let mut default_local: Option<String> = None;
                 let mut ns_local: Option<String> = None;
+                let mut had_braces = false;
                 if sc.peek() == Some('{') {
+                    had_braces = true;
                     parse_named_imports(&mut sc, &mut named);
                 } else if sc.peek() == Some('*') {
                     sc.bump();
@@ -1603,6 +1984,7 @@ fn transform_module(
                         sc.bump();
                         sc.skip_ws_comments();
                         if sc.peek() == Some('{') {
+                            had_braces = true;
                             parse_named_imports(&mut sc, &mut named);
                         } else if sc.peek() == Some('*') {
                             sc.bump();
@@ -1652,7 +2034,12 @@ fn transform_module(
                 if sc.peek() == Some(';') {
                     sc.bump();
                 }
-                if !spec.is_empty() {
+                // import type / import {type X} dari paket atau modul
+                // yang tidak ada harus ter-erase total (tidak di-resolve).
+                let elided = type_only
+                    || (had_braces && named.is_empty()
+                        && default_local.is_none() && ns_local.is_none());
+                if !spec.is_empty() && !elided {
                     imports.push((spec, named, default_local, ns_local));
                 }
                 prev_sig = Some(';');
@@ -1661,14 +2048,13 @@ fn transform_module(
             }
             if ident == "export" && prev_sig != Some('.') {
                 sc.skip_ws_comments();
-                // export @decorator class ...
-                let mut had_decorator = false;
+                // export @decorator class ...: decorator diteruskan
+                // ke stripped agar semantiknya dijalankan transform_code.
+                let mut decorator_raw = String::new();
                 if sc.peek() == Some('@') {
-                    skip_decorators(&mut sc);
+                    decorator_raw = read_decorators_raw(&mut sc);
                     sc.skip_ws_comments();
-                    had_decorator = true;
                 }
-                let _ = had_decorator;
                 let save = sc.pos;
                 let w = if sc.peek().map(is_ident_start).unwrap_or(false) {
                     sc.read_ident()
@@ -1677,8 +2063,28 @@ fn transform_module(
                 };
                 match w.as_str() {
                     "type" | "interface" => {
-                        // export type {A} from '...' juga dibuang utuh
+                        // export type {A}/* from '...' juga dibuang utuh
                         sc.skip_ws_comments();
+                        if sc.peek() == Some('*') {
+                            sc.bump();
+                            sc.skip_ws_comments();
+                            if sc.peek().map(is_ident_start).unwrap_or(false) {
+                                let _ = sc.read_ident(); // as/from
+                                sc.skip_ws_comments();
+                                if sc.peek().map(is_ident_start).unwrap_or(false) {
+                                    let _ = sc.read_ident();
+                                    sc.skip_ws_comments();
+                                }
+                            }
+                            if matches!(sc.peek(), Some('"') | Some('\'')) {
+                                sc.read_string();
+                            }
+                            sc.skip_ws_comments();
+                            if sc.peek() == Some(';') { sc.bump(); }
+                            prev_sig = Some(';');
+                            prev_ident.clear();
+                            continue;
+                        }
                         if sc.peek() == Some('{') {
                             let mut named = Vec::new();
                             parse_named_imports(&mut sc, &mut named);
@@ -1719,8 +2125,9 @@ fn transform_module(
                             continue;
                         }
                         sc.pos = save2;
+                        let mut default_decorator = String::new();
                         if sc.peek() == Some('@') {
-                            skip_decorators(&mut sc);
+                            default_decorator = read_decorators_raw(&mut sc);
                             sc.skip_ws_comments();
                         }
                         // export default abstract class -> buang abstract
@@ -1730,6 +2137,7 @@ fn transform_module(
                             if w3 != "abstract" { sc.pos = save3; }
                         }
                         stripped.push_str("exports.default=");
+                        stripped.push_str(&default_decorator);
                         prev_sig = Some('=');
                         prev_ident.clear();
                         continue;
@@ -1738,7 +2146,7 @@ fn transform_module(
                         sc.skip_ws_comments();
                         let name = sc.read_ident();
                         let obj = parse_enum(&mut sc, &name);
-                        stripped.push_str(&format!("const {name}={obj};"));
+                        stripped.push_str(&format!("var {name}={obj};"));
                         export_assigns.push(format!(
                             "Object.defineProperty(exports,'{name}',{{enumerable:true,get:()=>{name}}});"));
                         prev_sig = Some(';');
@@ -1760,6 +2168,7 @@ fn transform_module(
                         let save2 = sc.pos;
                         let w2 = sc.read_ident();
                         if w2 == "class" {
+                            stripped.push_str(&decorator_raw);
                             stripped.push_str("class ");
                             sc.skip_ws_comments();
                             let name = sc.read_ident();
@@ -1790,7 +2199,7 @@ fn transform_module(
                                 sc.skip_ws_comments();
                                 let name = sc.read_ident();
                                 let obj = parse_enum(&mut sc, &name);
-                                stripped.push_str(&format!("const {name}={obj};"));
+                                stripped.push_str(&format!("var {name}={obj};"));
                                 export_assigns.push(format!(
                                     "Object.defineProperty(exports,'{name}',{{enumerable:true,get:()=>{name}}});"));
                                 prev_sig = Some(';');
@@ -1799,24 +2208,56 @@ fn transform_module(
                             }
                             sc.pos = save2;
                         }
+                        if w == "function" || w == "async" {
+                            // export [async] function[*] nama: prefix
+                            // ditulis utuh SEKALI dan scanner maju
+                            // melewati nama (dulu prefix ditulis lalu
+                            // pos direset -> "async function * function*"
+                            // SyntaxError).
+                            if !decorator_raw.is_empty() {
+                                return Err("decorator pada export function belum didukung di HP; pindahkan decorator ke class/member".into());
+                            }
+                            let mut prefix = String::new();
+                            if w == "async" {
+                                sc.skip_ws_comments();
+                                let w2 = sc.read_ident();
+                                if w2 != "function" {
+                                    return Err(format!(
+                                        "export async '{w2}' belum didukung di HP (hanya export async function)"));
+                                }
+                                prefix.push_str("async ");
+                            }
+                            prefix.push_str("function");
+                            sc.skip_ws_comments();
+                            if sc.peek() == Some('*') {
+                                sc.bump();
+                                prefix.push('*');
+                            }
+                            sc.skip_ws_comments();
+                            let name = sc.read_ident();
+                            if name.is_empty() {
+                                return Err("export function tanpa nama tidak valid".into());
+                            }
+                            stripped.push_str(&format!("{prefix} {name}"));
+                            export_assigns.push(format!(
+                                "Object.defineProperty(exports,'{name}',{{enumerable:true,get:()=>{name}}});"));
+                            prev_sig = name.chars().last();
+                            prev_ident = name;
+                            continue;
+                        }
+                        if !decorator_raw.is_empty() && w != "class" {
+                            return Err(format!(
+                                "decorator pada export {w} belum didukung di HP; decorator hanya untuk class/member"));
+                        }
+                        stripped.push_str(&decorator_raw);
                         stripped.push_str(&w);
                         stripped.push(' ');
                         let save2 = sc.pos;
                         sc.skip_ws_comments();
-                        if w == "async" {
-                            let _ = sc.read_ident(); // function
-                            stripped.push_str("function ");
-                        }
-                        sc.skip_ws_comments();
-                        if sc.peek() == Some('*') {
-                            // export function* gen
-                            stripped.push('*');
-                        }
                         let names = if matches!(w.as_str(), "const" | "let" | "var") {
-                            declarator_names(&sc.chars, sc.pos)
+                            declarator_names(&sc.chars, sc.pos, is_tsx)
                         } else {
                             let mut sc2 = Scanner { chars: sc.chars.clone(), pos: sc.pos };
-                            if sc2.peek() == Some('*') { sc2.bump(); sc2.skip_ws_comments(); }
                             let name = sc2.read_ident();
                             if name.is_empty() { Vec::new() } else { vec![name] }
                         };
@@ -1891,7 +2332,7 @@ fn transform_module(
                             }
                             sc.skip_ws_comments();
                             if sc.peek() == Some(';') { sc.bump(); }
-                            if !spec.is_empty() {
+                            if !spec.is_empty() && !named.is_empty() {
                                 let mode = named.iter()
                                     .map(|(a, b)| format!("{a} as {b}"))
                                     .collect::<Vec<_>>().join(",");
@@ -2000,7 +2441,7 @@ fn transform_module(
 
 /// Nama-nama declarator pada `const a=1,b=f(2,3),c;` mulai dari pos
 /// (tepat setelah kata const/let/var). Berhenti di `;` tingkat atas.
-fn declarator_names(chars: &[char], start: usize) -> Vec<String> {
+fn declarator_names(chars: &Rc<Vec<char>>, start: usize, is_tsx: bool) -> Vec<String> {
     let mut names = Vec::new();
     let mut i = start;
     let skip_ws = |mut i: usize| {
@@ -2067,10 +2508,20 @@ fn declarator_names(chars: &[char], start: usize) -> Vec<String> {
         while i < chars.len() {
             let c = chars[i];
             match c {
+                '<' if is_tsx && jsx_allowed(prev_sig, &prev_id)
+                    && chars.get(i + 1).map(|c| is_ident_start(*c) || *c == '>').unwrap_or(false) =>
+                {
+                    let mut tmp = Scanner { chars: Rc::clone(chars), pos: i };
+                    if generic_arrow_ahead(&tmp) || !skip_jsx_raw(&mut tmp, 0) {
+                        prev_sig = Some('<'); prev_id.clear(); i += 1;
+                    } else {
+                        i = tmp.pos; prev_sig = Some(')'); prev_id.clear();
+                    }
+                }
                 '/' if regex_allowed(prev_sig, &prev_id)
                     && chars.get(i + 1).map(|c| *c != '/' && *c != '*').unwrap_or(false) =>
                 {
-                    let mut tmp = Scanner { chars: chars.to_vec(), pos: i };
+                    let mut tmp = Scanner { chars: Rc::clone(chars), pos: i };
                     copy_regex(&mut tmp);
                     i = tmp.pos;
                     prev_sig = Some('/');
@@ -2233,8 +2684,198 @@ fn transform_code_r(
 ) -> Result<String, String> {
     let mut sc = Scanner::new(src);
     let mut out = String::new();
-    transform_into(&mut sc, is_tsx, import_map, resolve, &mut out, false, true)?;
+    transform_into(&mut sc, is_tsx, import_map, resolve, &mut out, false, true, false)?;
     Ok(out)
+}
+
+struct ClassFrame {
+    return_name: String,
+    decorators: Vec<String>,
+    member_apps: Vec<String>,
+    wrapped: bool,
+}
+
+struct PendingClass {
+    body_pos: Option<usize>,
+    return_name: String,
+    decorators: Vec<String>,
+    wrapped: bool,
+    insert_name: bool,
+}
+
+/// Nama + posisi '{' badan class; sc tepat setelah kata `class`.
+fn class_lookahead(sc: &Scanner) -> (Option<String>, Option<usize>) {
+    let mut tmp = Scanner { chars: sc.chars.clone(), pos: sc.pos };
+    tmp.skip_ws_comments();
+    let mut name = None;
+    if tmp.peek().map(is_ident_start).unwrap_or(false) {
+        let save = tmp.pos;
+        let w = tmp.read_ident();
+        if w != "extends" {
+            name = Some(w);
+        } else {
+            tmp.pos = save;
+        }
+    }
+    tmp.skip_ws_comments();
+    if tmp.peek() == Some('<') {
+        let save = tmp.pos;
+        if !skip_balanced_angle(&mut tmp) {
+            tmp.pos = save;
+        }
+    }
+    let mut paren = 0i32;
+    let mut bracket = 0i32;
+    let mut prev_sig: Option<char> = Some('s');
+    let mut prev_ident = String::new();
+    while let Some(c) = tmp.peek() {
+        match c {
+            '"' | '\'' | '`' => { copy_string_like(&mut tmp); prev_sig = Some(c); prev_ident.clear(); }
+            '/' if tmp.peek_at(1) == Some('/') || tmp.peek_at(1) == Some('*') => {
+                tmp.skip_ws_comments();
+            }
+            '/' if regex_allowed(prev_sig, &prev_ident) => {
+                copy_regex(&mut tmp); prev_sig = Some('/'); prev_ident.clear();
+            }
+            '<' if jsx_allowed(prev_sig, &prev_ident)
+                && (tmp.peek_at(1).map(is_ident_start).unwrap_or(false)
+                    || tmp.peek_at(1) == Some('>'))
+                && !generic_arrow_ahead(&tmp) =>
+            {
+                if skip_jsx_raw(&mut tmp, 0) {
+                    prev_sig = Some(')'); prev_ident.clear();
+                } else {
+                    tmp.bump(); prev_sig = Some('<'); prev_ident.clear();
+                }
+            }
+            '(' => { paren += 1; tmp.bump(); prev_sig = Some('('); prev_ident.clear(); }
+            ')' => { paren -= 1; tmp.bump(); prev_sig = Some(')'); prev_ident.clear(); }
+            '[' => { bracket += 1; tmp.bump(); prev_sig = Some('['); prev_ident.clear(); }
+            ']' => { bracket -= 1; tmp.bump(); prev_sig = Some(']'); prev_ident.clear(); }
+            '{' if paren == 0 && bracket == 0 => return (name, Some(tmp.pos)),
+            ';' if paren == 0 && bracket == 0 => return (name, None),
+            _ if is_ident_start(c) => {
+                prev_ident = tmp.read_ident();
+                prev_sig = prev_ident.chars().last();
+            }
+            _ => {
+                tmp.bump();
+                if !c.is_whitespace() {
+                    prev_sig = Some(c);
+                    if c != '.' { prev_ident.clear(); }
+                }
+            }
+        }
+    }
+    (name, None)
+}
+
+/// Ada decorator di level member dalam badan class di body_pos?
+fn class_body_has_decorator(sc: &Scanner, body_pos: usize) -> bool {
+    let mut tmp = Scanner { chars: sc.chars.clone(), pos: body_pos };
+    tmp.bump(); // {
+    let mut brace = 1i32;
+    let mut prev_sig: Option<char> = Some('{');
+    let mut prev_ident = String::new();
+    while let Some(c) = tmp.peek() {
+        match c {
+            '"' | '\'' | '`' => { copy_string_like(&mut tmp); prev_sig = Some(c); prev_ident.clear(); }
+            '/' if tmp.peek_at(1) == Some('/') || tmp.peek_at(1) == Some('*') => {
+                tmp.skip_ws_comments();
+            }
+            '/' if regex_allowed(prev_sig, &prev_ident) => {
+                copy_regex(&mut tmp); prev_sig = Some('/'); prev_ident.clear();
+            }
+            '@' if brace == 1 => return true,
+            '{' => { brace += 1; tmp.bump(); prev_sig = Some('{'); prev_ident.clear(); }
+            '}' => {
+                brace -= 1; tmp.bump();
+                if brace == 0 { return false; }
+                prev_sig = Some('}'); prev_ident.clear();
+            }
+            _ if is_ident_start(c) => {
+                prev_ident = tmp.read_ident();
+                prev_sig = prev_ident.chars().last();
+            }
+            _ => {
+                tmp.bump();
+                if !c.is_whitespace() {
+                    prev_sig = Some(c);
+                    if c != '.' { prev_ident.clear(); }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn prepare_class(
+    sc: &Scanner,
+    decorators: Option<(Vec<String>, bool)>,
+    is_declaration: bool,
+    anon_seq: &mut usize,
+) -> Result<(Option<PendingClass>, String), String> {
+    let (name, body_pos) = class_lookahead(sc);
+    let (decorators, decl_from_decorator) = match decorators {
+        Some((d, decl)) => (d, decl),
+        None => (Vec::new(), is_declaration),
+    };
+    if body_pos.is_none() {
+        if !decorators.is_empty() {
+            return Err("decorator pada declare class tanpa badan belum didukung di HP".into());
+        }
+        return Ok((None, String::new()));
+    }
+    let has_member_decorator = body_pos
+        .map(|pos| class_body_has_decorator(sc, pos))
+        .unwrap_or(false);
+    let wrapped = !decorators.is_empty() || has_member_decorator;
+    if wrapped && name.is_none() && decl_from_decorator {
+        return Err("decorator pada class declaration tanpa nama tidak valid".into());
+    }
+    let insert_name = wrapped && name.is_none();
+    let return_name = match &name {
+        Some(n) => n.clone(),
+        None => {
+            *anon_seq += 1;
+            format!("__c2vCls{}", anon_seq)
+        }
+    };
+    let prefix = if wrapped {
+        if decl_from_decorator {
+            format!("let {return_name}=(function(){{")
+        } else {
+            "(function(){".to_string()
+        }
+    } else {
+        String::new()
+    };
+    Ok((Some(PendingClass {
+        body_pos,
+        return_name,
+        decorators,
+        wrapped,
+        insert_name,
+    }), prefix))
+}
+
+fn await_allowed_now(
+    brace_is_fn: &[bool],
+    brace_is_async_fn: &[bool],
+    arrow_scopes: &[(bool, i32, i32, usize)],
+    async_ctx: bool,
+) -> bool {
+    if let Some((is_async, _, _, brace_len)) = arrow_scopes.last() {
+        if *brace_len >= brace_is_fn.len() {
+            return *is_async;
+        }
+    }
+    for i in (0..brace_is_fn.len()).rev() {
+        if brace_is_fn[i] {
+            return brace_is_async_fn[i];
+        }
+    }
+    async_ctx
 }
 
 /// Proses sampai akhir atau (bila stop_at_brace) '}' penutup kedalaman 0
@@ -2247,6 +2888,31 @@ fn transform_into(
     out: &mut String,
     stop_at_brace: bool,
     top_level: bool,
+    async_ctx: bool,
+) -> Result<Option<char>, String> {
+    thread_local! {
+        static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let depth = DEPTH.with(|d| { let v = d.get() + 1; d.set(v); v });
+    if depth > 400 {
+        DEPTH.with(|d| d.set(d.get() - 1));
+        return Err("ekspresi bersarang terlalu dalam (>400); sederhanakan proyek".into());
+    }
+    let result = transform_into_inner(
+        sc, is_tsx, import_map, resolve, out, stop_at_brace, top_level, async_ctx);
+    DEPTH.with(|d| d.set(d.get() - 1));
+    result
+}
+
+fn transform_into_inner(
+    sc: &mut Scanner,
+    is_tsx: bool,
+    import_map: &HashMap<String, String>,
+    resolve: &dyn Fn(&str) -> Result<String, String>,
+    out: &mut String,
+    stop_at_brace: bool,
+    top_level: bool,
+    async_ctx: bool,
 ) -> Result<Option<char>, String> {
     let mut prev_sig: Option<char> = None;
     let mut prev_ident = String::new();
@@ -2256,9 +2922,37 @@ fn transform_into(
     let mut pending_class = false;
     let mut class_extends = false;
     let mut pending_param_props: Vec<String> = Vec::new();
+    // Konteks class/decorator/async untuk semantik decorator, modifier
+    // member, dan deteksi top-level await yang akurat.
+    let mut brace_is_fn: Vec<bool> = Vec::new();
+    let mut brace_is_async_fn: Vec<bool> = Vec::new();
+    let mut brace_class_frames: Vec<Option<ClassFrame>> = Vec::new();
+    let mut pending_classes: Vec<PendingClass> = Vec::new();
+    let mut next_class_decorators: Option<(Vec<String>, bool)> = None;
+    let mut anon_class_seq = 0usize;
+    let mut paren_depth = 0i32;
+    let mut bracket_depth = 0i32;
+    let mut paren_prev: Vec<String> = Vec::new();
+    let mut last_closed_paren_prev = String::new();
+    let mut arrow_scopes: Vec<(bool, i32, i32, usize)> = Vec::new();
+    let mut pending_arrow_body: Option<bool> = None;
+    let mut pending_async_arrow = false;
+    let mut pending_async_fn = false;
+    let mut pending_async_method = false;
+    let mut next_paren_is_for_await = false;
+    let _ = top_level;
     while let Some(c) = sc.peek() {
         if stop_at_brace && c == '}' && depth_brace == 0 {
             break;
+        }
+        if let Some(is_async) = pending_arrow_body {
+            let is_comment = c == '/'
+                && matches!(sc.peek_at(1), Some('/') | Some('*'));
+            if !c.is_whitespace() && c != '{' && !is_comment {
+                arrow_scopes.push((is_async, paren_depth, bracket_depth,
+                    brace_is_fn.len()));
+                pending_arrow_body = None;
+            }
         }
         match c {
             '"' | '\'' => {
@@ -2290,7 +2984,8 @@ fn transform_into(
                         Some('$') if sc.peek_at(1) == Some('{') => {
                             out.push_str("${");
                             sc.pos += 2;
-                            transform_into(sc, is_tsx, import_map, resolve, out, true, false)?;
+                            transform_into(sc, is_tsx, import_map, resolve, out, true, false,
+                                await_allowed_now(&brace_is_fn, &brace_is_async_fn, &arrow_scopes, async_ctx))?;
                             if sc.peek() == Some('}') {
                                 out.push('}');
                                 sc.bump();
@@ -2336,11 +3031,166 @@ fn transform_into(
                 prev_sig = Some('/');
                 prev_ident.clear();
             }
-            '@' if matches!(prev_sig, None | Some(';') | Some('{') | Some('}'))
-                || prev_ident == "export" =>
-            {
-                // Decorator: dibuang (semantik decorator tidak dijalankan)
-                skip_decorators(sc);
+            '@' => {
+                // Decorator: jalankan semantik dasar (class/member),
+                // bentuk lain error jelas, tidak dibuang diam-diam.
+                let is_declaration = matches!(prev_sig,
+                    None | Some(';') | Some('{') | Some('}'));
+                let in_class_member = brace_is_class.last().copied().unwrap_or(false);
+                let mut decorators: Vec<String> = Vec::new();
+                while sc.peek() == Some('@') {
+                    sc.bump();
+                    sc.skip_ws_comments();
+                    let start = sc.pos;
+                    if sc.peek() == Some('(') {
+                        let mut depth = 0i32;
+                        while let Some(ch) = sc.bump() {
+                            match ch {
+                                '(' | '[' | '{' => depth += 1,
+                                ')' | ']' | '}' => {
+                                    depth -= 1;
+                                    if depth == 0 { break; }
+                                }
+                                '"' | '\'' | '`' => {
+                                    sc.pos -= 1; copy_string_like(sc);
+                                }
+                                _ => {}
+                            }
+                        }
+                    } else if sc.peek().map(is_ident_start).unwrap_or(false) {
+                        let _ = sc.read_ident();
+                        loop {
+                            let save = sc.pos;
+                            sc.skip_ws_comments();
+                            if sc.peek() == Some('.') {
+                                sc.bump(); sc.skip_ws_comments();
+                                let _ = sc.read_ident();
+                            } else if sc.peek() == Some('[') {
+                                let mut depth = 0i32;
+                                while let Some(ch) = sc.bump() {
+                                    match ch {
+                                        '[' | '(' | '{' => depth += 1,
+                                        ']' | ')' | '}' => {
+                                            depth -= 1;
+                                            if depth == 0 { break; }
+                                        }
+                                        '"' | '\'' | '`' => {
+                                            sc.pos -= 1; copy_string_like(sc);
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            } else {
+                                sc.pos = save;
+                                break;
+                            }
+                        }
+                        sc.skip_ws_comments();
+                        if sc.peek() == Some('(') {
+                            let mut depth = 0i32;
+                            while let Some(ch) = sc.bump() {
+                                match ch {
+                                    '(' | '[' | '{' => depth += 1,
+                                    ')' | ']' | '}' => {
+                                        depth -= 1;
+                                        if depth == 0 { break; }
+                                    }
+                                    '"' | '\'' | '`' => {
+                                        sc.pos -= 1; copy_string_like(sc);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    } else {
+                        return Err("decorator tidak valid di proyek".into());
+                    }
+                    let raw: String = sc.chars[start..sc.pos].iter().collect();
+                    let expr = transform_code_r(&raw, is_tsx, import_map, resolve)?;
+                    decorators.push(expr.trim().to_string());
+                    sc.skip_ws_comments();
+                }
+                // Urutan aplikasi legacy: decorator terdekat target dulu.
+                decorators.reverse();
+                // Lookahead target decorator.
+                let mut look = Scanner { chars: sc.chars.clone(), pos: sc.pos };
+                look.skip_ws_comments();
+                let mut words: Vec<String> = Vec::new();
+                {
+                    let mut l2 = Scanner { chars: sc.chars.clone(), pos: sc.pos };
+                    for _ in 0..6 {
+                        l2.skip_ws_comments();
+                        if l2.peek() == Some('*') {
+                            words.push("*".into());
+                            l2.bump();
+                        } else if l2.peek().map(is_ident_start).unwrap_or(false) {
+                            words.push(l2.read_ident());
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                let first = words.first().cloned().unwrap_or_default();
+                let is_class_target = first == "class"
+                    || (first == "abstract"
+                        && words.get(1).map(|w| w == "class").unwrap_or(false));
+                if is_class_target {
+                    next_class_decorators = Some((decorators, is_declaration));
+                    prev_sig = Some(' ');
+                    prev_ident = "__decorator".into();
+                    continue;
+                }
+                if first == "accessor" {
+                    return Err("decorator pada accessor belum didukung di HP; pakai field biasa + decorator member".into());
+                }
+                if in_class_member {
+                    // Member: lewati modifier untuk nama + static.
+                    let mut idx = 0usize;
+                    let mut is_static = false;
+                    while idx < words.len() {
+                        match words[idx].as_str() {
+                            "static" => { is_static = true; idx += 1; }
+                            "public" | "private" | "protected" | "readonly"
+                            | "override" | "abstract" | "declare"
+                            | "async" | "get" | "set" | "*" => { idx += 1; }
+                            _ => break,
+                        }
+                    }
+                    let member = words.get(idx).cloned().unwrap_or_default();
+                    if member.is_empty() {
+                        return Err("decorator member tanpa nama member (mis. #private) belum didukung di HP".into());
+                    }
+                    if member == "constructor" {
+                        return Err("decorator pada constructor belum didukung di HP".into());
+                    }
+                    let frame = brace_class_frames.last_mut()
+                        .and_then(|f| f.as_mut());
+                    match frame {
+                        Some(frame) => {
+                            let target = if is_static {
+                                frame.return_name.clone()
+                            } else {
+                                format!("{}.prototype", frame.return_name)
+                            };
+                            frame.member_apps.push(format!(
+                                "__decorateMember({target},'{}',[{}]);",
+                                json_escape(&member), decorators.join(",")));
+                        }
+                        None => {
+                            return Err("decorator member di luar class belum didukung di HP".into());
+                        }
+                    }
+                    // Konteks awal member untuk modifier/field berikutnya.
+                    prev_sig = Some('{');
+                    prev_ident = "__modifier".into();
+                    continue;
+                }
+                if matches!(prev_sig, Some('(') | Some(',')) {
+                    return Err(format!(
+                        "decorator parameter '@{first}' belum didukung di HP; hapus decorator parameter atau pindahkan logikanya ke constructor"));
+                }
+                return Err(format!(
+                    "decorator '@{first}' pada {first} belum didukung di HP; decorator hanya untuk class dan member class"));
             }
             '<' if generic_arrow_ahead(sc) && jsx_allowed(prev_sig, &prev_ident) => {
                 // Arrow generik <T,>(x:T)=>x / <T extends U>(...)=>...
@@ -2359,7 +3209,8 @@ fn transform_into(
                     || sc.peek_at(1) == Some('>'))
                 && jsx_allowed(prev_sig, &prev_ident) =>
             {
-                let el = parse_jsx(sc, import_map, resolve)?;
+                let el = parse_jsx(sc, import_map, resolve,
+                    await_allowed_now(&brace_is_fn, &brace_is_async_fn, &arrow_scopes, async_ctx))?;
                 out.push_str(&el);
                 prev_sig = Some(')');
                 prev_ident.clear();
@@ -2371,10 +3222,24 @@ fn transform_into(
                     if prev_ident == "constructor" && !class_extends {
                         pending_param_props = param_props;
                     }
+                    last_closed_paren_prev =
+                        if next_paren_is_for_await && prev_ident == "await" {
+                            next_paren_is_for_await = false;
+                            "for".to_string()
+                        } else {
+                            prev_ident.clone()
+                        };
                     out.push_str(&params);
                     prev_sig = Some(')');
                     prev_ident.clear();
                 } else {
+                    if next_paren_is_for_await && prev_ident == "await" {
+                        paren_prev.push("for".to_string());
+                        next_paren_is_for_await = false;
+                    } else {
+                        paren_prev.push(prev_ident.clone());
+                    }
+                    paren_depth += 1;
                     out.push('(');
                     sc.bump();
                     prev_sig = Some('(');
@@ -2420,9 +3285,37 @@ fn transform_into(
             }
             '{' => {
                 depth_brace += 1;
-                brace_is_class.push(pending_class);
-                pending_class = false;
-                class_extends = false;
+                let class_idx = pending_classes.iter()
+                    .position(|pc| pc.body_pos == Some(sc.pos));
+                let is_class_body = class_idx.is_some();
+                if let Some(idx) = class_idx {
+                    let pc = pending_classes.remove(idx);
+                    brace_class_frames.push(Some(ClassFrame {
+                        return_name: pc.return_name,
+                        decorators: pc.decorators,
+                        member_apps: Vec::new(),
+                        wrapped: pc.wrapped,
+                    }));
+                    pending_class = !pending_classes.is_empty();
+                    class_extends = false;
+                } else {
+                    brace_class_frames.push(None);
+                }
+                brace_is_class.push(is_class_body);
+                let arrow_async = pending_arrow_body.take();
+                let is_fn_body = arrow_async.is_some()
+                    || (prev_sig == Some(')')
+                        && !matches!(last_closed_paren_prev.as_str(),
+                            "" | "if" | "for" | "while" | "switch" | "catch"
+                            | "with"));
+                brace_is_fn.push(is_fn_body && !is_class_body);
+                brace_is_async_fn.push(
+                    arrow_async.unwrap_or(false)
+                        || (is_fn_body && (pending_async_fn || pending_async_method)));
+                if is_fn_body {
+                    pending_async_fn = false;
+                    pending_async_method = false;
+                }
                 brace_is_object.push(matches!(
                     prev_sig,
                     Some('=') | Some(':') | Some(',') | Some('(') | Some('[') | Some('?')
@@ -2442,9 +3335,34 @@ fn transform_into(
                 depth_brace -= 1;
                 brace_is_object.pop();
                 brace_is_class.pop();
+                brace_is_fn.pop();
+                brace_is_async_fn.pop();
+                let frame = brace_class_frames.pop().flatten();
                 out.push('}');
                 sc.bump();
-                prev_sig = Some('}');
+                if let Some(frame) = frame {
+                    if frame.wrapped {
+                        for app in &frame.member_apps {
+                            out.push_str(app);
+                        }
+                        out.push_str(&format!(
+                            "return __decorateClass([{}],{});}})()",
+                            frame.decorators.join(","), frame.return_name));
+                    } else {
+                        for app in &frame.member_apps {
+                            out.push_str(app);
+                        }
+                    }
+                    prev_sig = Some(')');
+                } else {
+                    prev_sig = Some('}');
+                }
+                while arrow_scopes.last()
+                    .map(|(_, _, _, bl)| *bl > brace_is_fn.len())
+                    .unwrap_or(false)
+                {
+                    arrow_scopes.pop();
+                }
                 prev_ident.clear();
             }
             _ if is_ident_start(c) => {
@@ -2456,11 +3374,33 @@ fn transform_into(
                     if sc.peek() == Some('(') {
                         sc.bump();
                         sc.skip_ws_comments();
-                        if matches!(sc.peek(), Some('"') | Some('\'')) {
-                            let spec = sc.read_string();
+                        // Literal string/template tanpa substitusi:
+                        // resolve saat bundle. Selain itu ekspresi
+                        // diteruskan ke __dynImportExpr (pesan jelas
+                        // bila nilainya bukan modul yang dikenal).
+                        let literal: Option<String> =
+                            if matches!(sc.peek(), Some('"') | Some('\'')) {
+                                Some(sc.read_string())
+                            } else if sc.peek() == Some('`') {
+                                let mut look = Scanner {
+                                    chars: sc.chars.clone(), pos: sc.pos };
+                                let start = look.pos;
+                                copy_string_like(&mut look);
+                                let raw: String =
+                                    look.chars[start..look.pos].iter().collect();
+                                if raw.contains("${") {
+                                    None
+                                } else {
+                                    sc.pos = look.pos;
+                                    Some(raw[1..raw.len().saturating_sub(1)]
+                                        .to_string())
+                                }
+                            } else {
+                                None
+                            };
+                        if let Some(spec) = literal {
                             let id = resolve(&spec)?;
                             out.push_str(&format!("__dynImport('{}')", json_escape(&id)));
-                            // lewati sisa argumen sampai ')'
                             sc.skip_ws_comments();
                             let mut depth = 1i32;
                             while depth > 0 {
@@ -2475,30 +3415,138 @@ fn transform_into(
                                 }
                             }
                         } else {
-                            sc.pos = save;
-                            out.push_str("__dynImport");
+                            // Kumpulkan ekspresi argumen pertama mentah.
+                            let start = sc.pos;
+                            let mut depth = 0i32;
+                            let mut prev_sig2: Option<char> = Some('(');
+                            let mut prev_id2 = String::new();
+                            let expr_end;
+                            loop {
+                                match sc.peek() {
+                                    None => { expr_end = sc.pos; break; }
+                                    Some(c @ ('"' | '\'' | '`')) => {
+                                        copy_string_like(sc);
+                                        prev_sig2 = Some(c); prev_id2.clear();
+                                    }
+                                    Some('/') if regex_allowed(prev_sig2, &prev_id2)
+                                        && sc.peek_at(1)
+                                            .map(|c| c != '/' && c != '*')
+                                            .unwrap_or(false) =>
+                                    {
+                                        copy_regex(sc);
+                                        prev_sig2 = Some('/'); prev_id2.clear();
+                                    }
+                                    Some('(') | Some('[') | Some('{') => {
+                                        depth += 1; sc.bump();
+                                        prev_sig2 = sc.peek(); prev_id2.clear();
+                                    }
+                                    Some(')') if depth == 0 => {
+                                        expr_end = sc.pos;
+                                        sc.bump();
+                                        break;
+                                    }
+                                    Some(')') | Some(']') | Some('}') => {
+                                        depth -= 1; sc.bump();
+                                        prev_sig2 = Some(')'); prev_id2.clear();
+                                    }
+                                    Some(',') if depth == 0 => {
+                                        expr_end = sc.pos;
+                                        // lewati argumen kedua (options)
+                                        let mut d2 = 1i32;
+                                        while d2 > 0 {
+                                            match sc.bump() {
+                                                None => break,
+                                                Some('(') => d2 += 1,
+                                                Some(')') => d2 -= 1,
+                                                Some(q @ ('"' | '\'' | '`')) => {
+                                                    let _ = q;
+                                                    sc.pos -= 1;
+                                                    copy_string_like(sc);
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                        break;
+                                    }
+                                    Some(c) if is_ident_start(c) => {
+                                        prev_id2 = sc.read_ident();
+                                        prev_sig2 = prev_id2.chars().last();
+                                    }
+                                    Some(c) => {
+                                        sc.bump();
+                                        if !c.is_whitespace() {
+                                            prev_sig2 = Some(c);
+                                            if c != '.' { prev_id2.clear(); }
+                                        }
+                                    }
+                                }
+                            }
+                            let raw: String =
+                                sc.chars[start..expr_end].iter().collect();
+                            let expr = transform_code_r(
+                                raw.trim(), is_tsx, import_map, resolve)?;
+                            out.push_str(&format!(
+                                "__dynImportExpr(({}))", expr.trim()));
                         }
                         prev_sig = Some(')');
                         prev_ident.clear();
                         continue;
                     }
                     if sc.peek() == Some('.') {
-                        // import.meta[.env...]
+                        let save2 = sc.pos;
                         sc.bump();
                         sc.skip_ws_comments();
-                        let _ = sc.read_ident(); // meta
-                        out.push_str("({url:'',env:{}})");
-                        prev_sig = Some(')');
-                        prev_ident.clear();
-                        continue;
+                        let w = sc.read_ident();
+                        if w == "meta" {
+                            out.push_str("__importMeta");
+                            prev_sig = Some('a');
+                            prev_ident.clear();
+                            continue;
+                        }
+                        sc.pos = save2;
                     }
                     sc.pos = save;
                 }
-                // top-level await: error jelas (bukan exception generik)
-                if ident == "await" && top_level && depth_brace == 0
-                    && matches!(prev_sig, None | Some(';') | Some('=') | Some('(') | Some(','))
-                {
-                    return Err("top-level await belum didukung di HP; bungkus dalam async function".into());
+                // await di luar async function (termasuk di blok dan
+                // for-await top-level): error jelas.
+                if ident == "await" && prev_sig != Some('.') {
+                    let mut look = Scanner { chars: sc.chars.clone(), pos: sc.pos };
+                    look.skip_ws_comments();
+                    let next = look.peek();
+                    let in_class_or_object =
+                        brace_is_class.last().copied().unwrap_or(false)
+                            || brace_is_object.last().copied().unwrap_or(false);
+                    let is_identifier = (next == Some(':')
+                            && matches!(prev_sig,
+                                None | Some('{') | Some(',') | Some(';') | Some('}')))
+                        || (next == Some('(') && in_class_or_object
+                            && matches!(prev_sig,
+                                Some('{') | Some(';') | Some('}') | Some(',')))
+                        || (matches!(next, Some('=') | Some(';') | Some('}'))
+                            && (in_class_or_object
+                                || matches!(prev_ident.as_str(),
+                                    "let" | "var" | "const")));
+                    if !is_identifier
+                        && !await_allowed_now(&brace_is_fn, &brace_is_async_fn,
+                            &arrow_scopes, async_ctx)
+                    {
+                        return Err("top-level await belum didukung di HP (await di luar async function); bungkus dalam async function".into());
+                    }
+                }
+                if ident == "for" && prev_sig != Some('.') {
+                    let mut look = Scanner { chars: sc.chars.clone(), pos: sc.pos };
+                    look.skip_ws_comments();
+                    if look.peek().map(is_ident_start).unwrap_or(false)
+                        && look.read_ident() == "await"
+                    {
+                        if !await_allowed_now(&brace_is_fn, &brace_is_async_fn,
+                            &arrow_scopes, async_ctx)
+                        {
+                            return Err("for await di luar async function (top-level await) belum didukung di HP; bungkus dalam async function".into());
+                        }
+                        // Blok for-await bukan badan fungsi.
+                        next_paren_is_for_await = true;
+                    }
                 }
                 // enum lokal / const enum
                 if (ident == "enum"
@@ -2512,21 +3560,52 @@ fn transform_into(
                         if !is_enum { sc.pos = save; }
                         is_enum
                     }))
-                    && matches!(prev_sig, None | Some(';') | Some('{') | Some('}'))
+                    && prev_sig != Some('.')
+                    && {
+                        // pola enum Nama { (bukan variabel bernama enum)
+                        let mut look = Scanner {
+                            chars: sc.chars.clone(), pos: sc.pos };
+                        look.skip_ws_comments();
+                        let ok = look.peek().map(is_ident_start).unwrap_or(false)
+                            && { look.read_ident(); look.skip_ws_comments();
+                                 look.peek() == Some('{') };
+                        ok
+                    }
                 {
                     sc.skip_ws_comments();
                     let name = sc.read_ident();
                     if !name.is_empty() {
                         let obj = parse_enum(sc, &name);
-                        out.push_str(&format!("const {name}={obj};"));
+                        out.push_str(&format!("var {name}={obj};"));
                         prev_sig = Some(';');
                         prev_ident.clear();
                         continue;
                     }
                 }
-                // namespace lokal
+                // namespace lokal (pola namespace Nama(.Nama)* {,
+                // juga setelah statement tanpa titik koma)
                 if ident == "namespace"
-                    && matches!(prev_sig, None | Some(';') | Some('{') | Some('}'))
+                    && prev_sig != Some('.')
+                    && {
+                        let mut look = Scanner {
+                            chars: sc.chars.clone(), pos: sc.pos };
+                        let mut ok = false;
+                        loop {
+                            look.skip_ws_comments();
+                            if !look.peek().map(is_ident_start).unwrap_or(false) {
+                                break;
+                            }
+                            look.read_ident();
+                            look.skip_ws_comments();
+                            if look.peek() == Some('.') {
+                                look.bump();
+                                continue;
+                            }
+                            ok = look.peek() == Some('{');
+                            break;
+                        }
+                        ok
+                    }
                 {
                     let (_name, js) = transform_namespace(sc, is_tsx, resolve)?;
                     out.push_str(&js);
@@ -2536,6 +3615,7 @@ fn transform_into(
                 }
                 // declare ... -> buang deklarasi
                 if ident == "declare"
+                    && !brace_is_class.last().copied().unwrap_or(false)
                     && matches!(prev_sig, None | Some(';') | Some('{') | Some('}'))
                 {
                     skip_declare(sc);
@@ -2544,14 +3624,27 @@ fn transform_into(
                     continue;
                 }
                 // abstract class -> class
-                if ident == "abstract" {
+                if ident == "abstract" && prev_sig != Some('.') {
                     let save = sc.pos;
                     sc.skip_ws_comments();
                     let w = if sc.peek().map(is_ident_start).unwrap_or(false) {
                         sc.read_ident()
                     } else { String::new() };
                     if w == "class" {
+                        let is_declaration = matches!(prev_sig,
+                            None | Some(';') | Some('{') | Some('}'));
+                        let (pending, prefix) = prepare_class(
+                            sc, next_class_decorators.take(),
+                            is_declaration, &mut anon_class_seq)?;
+                        out.push_str(&prefix);
                         out.push_str("class");
+                        if let Some(pc) = pending {
+                            if pc.insert_name {
+                                out.push_str(&format!(" {}", pc.return_name));
+                            }
+                            pending_classes.push(pc);
+                            pending_class = true;
+                        }
                         prev_sig = Some('s');
                         prev_ident = "class".into();
                         continue;
@@ -2579,34 +3672,26 @@ fn transform_into(
                     sc.pos = save;
                 }
                 // Modifier member class: public/private/protected/
-                // readonly/override/accessor/static readonly dst.
+                // readonly/override/declare/accessor/abstract, juga
+                // berantai (public readonly, protected override async
+                // foo(){}): strip bila diikuti nama member, walau nama
+                // itu method. Method bernama modifier (public(){})
+                // dipertahankan karena berikutnya '(' langsung.
                 if matches!(ident.as_str(),
-                    "public" | "private" | "protected" | "readonly" | "override" | "accessor" | "abstract")
+                    "public" | "private" | "protected" | "readonly"
+                    | "override" | "accessor" | "abstract" | "declare")
+                    && brace_is_class.last().copied().unwrap_or(false)
                     && (matches!(prev_sig, Some('{') | Some(';') | Some('}'))
                         || prev_ident == "static" || prev_ident == "__modifier")
                 {
                     let save = sc.pos;
                     sc.skip_ws_comments();
                     let next_ok = sc.peek().map(is_ident_start).unwrap_or(false)
-                        || matches!(sc.peek(), Some('#') | Some('['));
+                        || matches!(sc.peek(), Some('#') | Some('[') | Some('*'));
                     if next_ok {
-                        // pastikan bukan method bernama modifier: public() {}
-                        let save2 = sc.pos;
-                        if sc.peek().map(is_ident_start).unwrap_or(false) {
-                            let _ = sc.read_ident();
-                            sc.skip_ws_comments();
-                            let after = sc.peek();
-                            sc.pos = save2;
-                            if after != Some('(') || ident == "abstract" {
-                                prev_sig = Some(' ');
-                                prev_ident = "__modifier".into();
-                                continue;
-                            }
-                        } else {
-                            prev_sig = Some(' ');
-                            prev_ident = "__modifier".into();
-                            continue;
-                        }
+                        prev_sig = Some(' ');
+                        prev_ident = "__modifier".into();
+                        continue;
                     }
                     sc.pos = save;
                 }
@@ -2668,20 +3753,34 @@ fn transform_into(
                         sc.pos = save;
                     }
                 }
-                // Signature method abstrak/interface: nama(...): Type;
-                if (brace_is_class.last().copied().unwrap_or(false)
-                        && matches!(prev_sig, Some('{') | Some(';') | Some('}')))
-                    || prev_ident == "__modifier"
+                // Signature method abstrak/overload: nama<T>(...): Type;
+                // atau nama(...); di badan class -> buang utuh.
+                if brace_is_class.last().copied().unwrap_or(false)
+                    && (matches!(prev_sig, Some('{') | Some(';') | Some('}'))
+                        || matches!(prev_ident.as_str(),
+                            "__modifier" | "static" | "async" | "get" | "set"))
                 {
                     let save = sc.pos;
                     sc.skip_ws_comments();
+                    if sc.peek() == Some('<') {
+                        let save_angle = sc.pos;
+                        if !skip_balanced_angle(sc) {
+                            sc.pos = save_angle;
+                        }
+                        sc.skip_ws_comments();
+                    }
                     if sc.peek() == Some('(') {
                         let mut depth = 0i32;
                         while let Some(ch) = sc.bump() {
                             match ch {
                                 '(' | '[' | '{' => depth += 1,
-                                ')' | ']' | '}' => { depth -= 1; if depth == 0 { break; } }
-                                '"' | '\'' | '`' => { sc.pos -= 1; copy_string_like(sc); }
+                                ')' | ']' | '}' => {
+                                    depth -= 1;
+                                    if depth == 0 { break; }
+                                }
+                                '"' | '\'' | '`' => {
+                                    sc.pos -= 1; copy_string_like(sc);
+                                }
                                 _ => {}
                             }
                         }
@@ -2690,22 +3789,21 @@ fn transform_into(
                             sc.bump();
                             skip_type_expr(sc);
                             sc.skip_ws_comments();
-                            if sc.peek() == Some(';') {
-                                sc.bump();
-                                prev_sig = Some(';');
-                                prev_ident.clear();
-                                continue;
-                            }
+                        }
+                        if sc.peek() == Some(';') {
+                            sc.bump();
+                            prev_sig = Some(';');
+                            prev_ident.clear();
+                            continue;
                         }
                     }
                     sc.pos = save;
                 }
                 // Field class: nama: Type = ... / nama?: Type;
-                if (brace_is_class.last().copied().unwrap_or(false)
-                        && matches!(prev_sig, Some('{') | Some(';') | Some('}')))
-                    || prev_ident == "__modifier"
-                    || (prev_ident == "static"
-                        && brace_is_class.last().copied().unwrap_or(false))
+                if brace_is_class.last().copied().unwrap_or(false)
+                    && (matches!(prev_sig, Some('{') | Some(';') | Some('}'))
+                        || matches!(prev_ident.as_str(),
+                            "__modifier" | "static" | "async" | "get" | "set"))
                 {
                     let in_object = brace_is_object.last().copied().unwrap_or(false);
                     if !in_object {
@@ -2727,6 +3825,81 @@ fn transform_into(
                             }
                         }
                         sc.pos = save;
+                    }
+                }
+                let mut class_insert_name: Option<String> = None;
+                if ident == "async" && prev_sig != Some('.') {
+                    let mut look = Scanner { chars: sc.chars.clone(), pos: sc.pos };
+                    look.skip_ws_comments();
+                    if look.peek().map(is_ident_start).unwrap_or(false) {
+                        let save = look.pos;
+                        let w = look.read_ident();
+                        if w == "function" {
+                            pending_async_fn = true;
+                        } else {
+                            look.skip_ws_comments();
+                            if look.starts_with("=>") {
+                                pending_async_arrow = true;
+                            } else if brace_is_class.last().copied().unwrap_or(false)
+                                || brace_is_object.last().copied().unwrap_or(false)
+                            {
+                                pending_async_method = true;
+                            }
+                            let _ = save;
+                        }
+                    } else if look.peek() == Some('(') {
+                        // async (...) => ... ?
+                        let mut depth = 0i32;
+                        while let Some(ch) = look.bump() {
+                            match ch {
+                                '(' | '[' | '{' => depth += 1,
+                                ')' | ']' | '}' => {
+                                    depth -= 1;
+                                    if depth == 0 { break; }
+                                }
+                                '"' | '\'' | '`' => {
+                                    look.pos -= 1; copy_string_like(&mut look);
+                                }
+                                _ => {}
+                            }
+                        }
+                        look.skip_ws_comments();
+                        if look.peek() == Some(':') {
+                            look.bump();
+                            skip_type_expr(&mut look);
+                            look.skip_ws_comments();
+                        }
+                        if look.starts_with("=>") {
+                            pending_async_arrow = true;
+                        }
+                    } else if look.peek() == Some('*')
+                        && (brace_is_class.last().copied().unwrap_or(false)
+                            || brace_is_object.last().copied().unwrap_or(false))
+                    {
+                        pending_async_method = true;
+                    }
+                }
+                if ident == "class" && prev_sig != Some('.') {
+                    let mut look = Scanner { chars: sc.chars.clone(), pos: sc.pos };
+                    look.skip_ws_comments();
+                    let next = look.peek();
+                    if !matches!(next,
+                        Some('(') | Some(':') | Some('=') | Some(',')
+                        | Some('}') | Some(';') | None)
+                    {
+                        let is_declaration = matches!(prev_sig,
+                            None | Some(';') | Some('{') | Some('}'));
+                        let (pending, prefix) = prepare_class(
+                            sc, next_class_decorators.take(),
+                            is_declaration, &mut anon_class_seq)?;
+                        out.push_str(&prefix);
+                        if let Some(pc) = pending {
+                            if pc.insert_name {
+                                class_insert_name = Some(pc.return_name.clone());
+                            }
+                            pending_classes.push(pc);
+                            pending_class = true;
+                        }
                     }
                 }
                 if let Some(repl) = import_map.get(&ident) {
@@ -2762,12 +3935,37 @@ fn transform_into(
                 } else {
                     out.push_str(&ident);
                 }
-                if ident == "class" { pending_class = true; }
+                if let Some(insert) = class_insert_name {
+                    out.push_str(&format!(" {insert}"));
+                }
                 if ident == "extends" && pending_class { class_extends = true; }
                 prev_sig = ident.chars().last();
                 prev_ident = ident;
             }
             _ => {
+                if c == ')' {
+                    paren_depth -= 1;
+                    last_closed_paren_prev =
+                        paren_prev.pop().unwrap_or_default();
+                }
+                if c == '[' { bracket_depth += 1; }
+                if c == ']' { bracket_depth -= 1; }
+                if c == '>' && prev_sig == Some('=') {
+                    pending_arrow_body = Some(pending_async_arrow);
+                    pending_async_arrow = false;
+                }
+                if c == ';' || c == ',' {
+                    while arrow_scopes.last().map(|(_, p, b, bl)| {
+                        paren_depth <= *p && bracket_depth <= *b
+                            && brace_is_fn.len() <= *bl
+                    }).unwrap_or(false) {
+                        arrow_scopes.pop();
+                    }
+                }
+                if c == ';' {
+                    pending_async_fn = false;
+                    pending_async_method = false;
+                }
                 out.push(c);
                 sc.bump();
                 if !c.is_whitespace() {
@@ -3066,6 +4264,22 @@ fn try_strip_params(
     let mut prev_id = String::new();
     while i < chars.len() {
         match chars[i] {
+            '@' if depth == 1 => {
+                return Err("decorator parameter belum didukung di HP; hapus decorator parameter atau pindahkan logikanya ke constructor".into());
+            }
+            '<' if is_tsx && jsx_allowed(prev_sig, &prev_id)
+                && chars.get(i + 1)
+                    .map(|c| is_ident_start(*c) || *c == '>')
+                    .unwrap_or(false) =>
+            {
+                let mut tmp = Scanner { chars: Rc::clone(chars), pos: i };
+                if generic_arrow_ahead(&tmp) || !skip_jsx_raw(&mut tmp, 0) {
+                    prev_sig = Some('<'); prev_id.clear(); i += 1;
+                } else {
+                    i = tmp.pos; prev_sig = Some(')'); prev_id.clear();
+                }
+                continue;
+            }
             '"' | '\'' | '`' => {
                 let mut tmp = Scanner { chars: chars.clone(), pos: i };
                 copy_string_like(&mut tmp);
@@ -3272,12 +4486,26 @@ fn decode_jsx_entities(s: &str) -> String {
 }
 
 /// Parse elemen JSX di posisi '<', kembalikan panggilan h(...).
-fn parse_jsx(sc: &mut Scanner, import_map: &HashMap<String, String>, resolve: &dyn Fn(&str) -> Result<String, String>) -> Result<String, String> {
+fn parse_jsx(sc: &mut Scanner, import_map: &HashMap<String, String>, resolve: &dyn Fn(&str) -> Result<String, String>, async_ctx: bool) -> Result<String, String> {
+    thread_local! {
+        static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let depth = DEPTH.with(|d| { let v = d.get() + 1; d.set(v); v });
+    if depth > 200 {
+        DEPTH.with(|d| d.set(d.get() - 1));
+        return Err("JSX bersarang terlalu dalam (>200); pecah jadi komponen".into());
+    }
+    let result = parse_jsx_inner(sc, import_map, resolve, async_ctx);
+    DEPTH.with(|d| d.set(d.get() - 1));
+    result
+}
+
+fn parse_jsx_inner(sc: &mut Scanner, import_map: &HashMap<String, String>, resolve: &dyn Fn(&str) -> Result<String, String>, async_ctx: bool) -> Result<String, String> {
     sc.bump(); // <
     // Fragment <>
     if sc.peek() == Some('>') {
         sc.bump();
-        let children = parse_jsx_children(sc, "", import_map, resolve)?;
+        let children = parse_jsx_children(sc, "", import_map, resolve, async_ctx)?;
         return Ok(format!("__h('__fragment',null,[{}])", children.join(",")));
     }
     let mut tag = String::new();
@@ -3291,6 +4519,10 @@ fn parse_jsx(sc: &mut Scanner, import_map: &HashMap<String, String>, resolve: &d
     }
     if tag.is_empty() {
         return Err("JSX tidak valid".into());
+    }
+    // Komponen generik <List<Item> items={...} />: buang type args.
+    if sc.peek() == Some('<') && !skip_balanced_angle(sc) {
+        return Err(format!("type argument JSX <{tag}<...>> tidak valid"));
     }
     let mut attrs: Vec<String> = Vec::new();
     let self_closing;
@@ -3313,7 +4545,7 @@ fn parse_jsx(sc: &mut Scanner, import_map: &HashMap<String, String>, resolve: &d
                 if sc.starts_with("...") {
                     sc.pos += 3;
                     let mut expr = String::new();
-                    transform_into(sc, true, import_map, resolve, &mut expr, true, false)?;
+                    transform_into(sc, true, import_map, resolve, &mut expr, true, false, async_ctx)?;
                     if sc.peek() == Some('}') {
                         sc.bump();
                     }
@@ -3344,7 +4576,7 @@ fn parse_jsx(sc: &mut Scanner, import_map: &HashMap<String, String>, resolve: &d
                         Some('{') => {
                             sc.bump();
                             let mut expr = String::new();
-                            transform_into(sc, true, import_map, resolve, &mut expr, true, false)?;
+                            transform_into(sc, true, import_map, resolve, &mut expr, true, false, async_ctx)?;
                             if sc.peek() == Some('}') {
                                 sc.bump();
                             }
@@ -3370,7 +4602,7 @@ fn parse_jsx(sc: &mut Scanner, import_map: &HashMap<String, String>, resolve: &d
     let children = if self_closing {
         Vec::new()
     } else {
-        parse_jsx_children(sc, &tag, import_map, resolve)?
+        parse_jsx_children(sc, &tag, import_map, resolve, async_ctx)?
     };
     let tag_expr = if tag.contains(':') {
         format!("'{tag}'")
@@ -3400,6 +4632,7 @@ fn parse_jsx_children(
     tag: &str,
     import_map: &HashMap<String, String>,
     resolve: &dyn Fn(&str) -> Result<String, String>,
+    async_ctx: bool,
 ) -> Result<Vec<String>, String> {
     let mut children = Vec::new();
     let mut text = String::new();
@@ -3439,13 +4672,13 @@ fn parse_jsx_children(
                     || sc.peek_at(1) == Some('>') =>
             {
                 flush_text(&mut text, &mut children);
-                children.push(parse_jsx(sc, import_map, resolve)?);
+                children.push(parse_jsx(sc, import_map, resolve, async_ctx)?);
             }
             Some('{') => {
                 flush_text(&mut text, &mut children);
                 sc.bump();
                 let mut expr = String::new();
-                transform_into(sc, true, import_map, resolve, &mut expr, true, false)?;
+                transform_into(sc, true, import_map, resolve, &mut expr, true, false, async_ctx)?;
                 if sc.peek() == Some('}') {
                     sc.bump();
                 }
@@ -3599,10 +4832,24 @@ fn stub_module_body(path: &str, src: &str) -> Option<String> {
             "module.exports.default='data:image/svg+xml,{enc}';             module.exports.ReactComponent=function(p){{return __h('img',Object.assign({{src:module.exports.default}},p),[]);}};"));
     }
     if let Some(name) = path.strip_prefix("asset:") {
-        // default = nama file (runtime staticFile/Img mengganti dengan
-        // data URI dari public/ bila ada); ReactComponent untuk SVG.
+        // Id unik per path ter-resolve (bukan basename): dua aset
+        // bernama sama di folder berbeda tidak bertabrakan. Nilai
+        // diambil dari __assets; __assetValue melempar error jelas
+        // bila file tidak tersedia/ambigu.
+        let lower = name.to_lowercase();
+        let is_av = [".mp3", ".wav", ".m4a", ".aac", ".ogg",
+                     ".mp4", ".webm", ".mov"]
+            .iter().any(|e| lower.ends_with(e));
+        if is_av && name.starts_with("public/") {
+            // Audio/video public di-mux/ditangani native, bukan
+            // __assets: nilai = path unik penuh (bukan basename).
+            return Some(format!(
+                "module.exports.default='{0}';\
+                 module.exports.ReactComponent=function(p){{return __h('img',Object.assign({{src:module.exports.default}},p),[]);}};",
+                json_escape(name)));
+        }
         return Some(format!(
-            "module.exports.default=(window.__assets&&window.__assets['{0}'])||'{0}';\
+            "module.exports.default=__assetValue('{0}');\
              module.exports.ReactComponent=function(p){{return __h('img',Object.assign({{src:module.exports.default}},p),[]);}};",
             json_escape(name)));
     }
@@ -3682,22 +4929,28 @@ fn bundle_inner(manifest_json: &str) -> Result<String, String> {
                 // Aset biner (gambar/font/audio/video) tidak ada di
                 // manifest teks: stub dengan nama file, staticFile
                 // di runtime mengganti dengan data URI dari ZIP.
-                if is_asset_spec(&local_spec) {
+                let clean_spec = local_spec
+                    .split(['?', '#']).next().unwrap_or(&local_spec).to_string();
+                if is_asset_spec(&clean_spec) {
                     // SVG teks ada di manifest: embed isinya
-                    if local_spec.to_lowercase().ends_with(".svg") {
-                        if let Ok(id) = resolve_local(&files, &from_path, &local_spec) {
+                    if clean_spec.to_lowercase().ends_with(".svg") {
+                        if let Ok(id) = resolve_local(&files, &from_path, &clean_spec) {
                             deps.borrow_mut().push(id.clone());
                             return Ok(id);
                         }
                     }
-                    let base = local_spec.rsplit('/').next().unwrap_or(&local_spec);
-                    let id = format!("asset:{base}");
+                    let dir = match from_path.rfind('/') {
+                        Some(i) => &from_path[..i],
+                        None => "",
+                    };
+                    let resolved = normalize_path(&format!("{dir}/{clean_spec}"));
+                    let id = format!("asset:{resolved}");
                     deps.borrow_mut().push(id.clone());
                     return Ok(id);
                 }
-                if is_css_spec(&local_spec) {
-                    let id = resolve_local(&files, &from_path, &local_spec)
-                        .unwrap_or_else(|_| format!("css:{}", local_spec));
+                if is_css_spec(&clean_spec) {
+                    let id = resolve_local(&files, &from_path, &clean_spec)
+                        .unwrap_or_else(|_| format!("css:{}", clean_spec));
                     deps.borrow_mut().push(id.clone());
                     return Ok(id);
                 }
@@ -3962,7 +5215,8 @@ mod tests {
         )
         .unwrap();
         assert!(js.contains("Warna"), "{js}");
-        assert!(js.contains("Object.assign(Util,exports)"), "{js}");
+        assert!(js.contains("(function(exports)"), "{js}");
+        assert!(js.contains("})(Util);"), "{js}");
         assert!(!js.contains("satisfies"), "{js}");
         assert!(!js.contains("as const"), "{js}");
         assert!(!js.contains("<T"), "{js}");
@@ -4105,6 +5359,289 @@ mod tests {
         assert!(js.contains("__require('src/three.js')"), "{js}");
         assert!(js.contains(".default"), "{js}");
         assert!(js.contains("new T.DataTexture"), "{js}");
+    }
+
+    #[test]
+    fn jsx_closing_tag_does_not_swallow_following_export_import() {
+        // Bug kritis: </div> dibaca regex oleh pass-1 sehingga
+        // export/import sesudahnya tertelan.
+        let m = manifest(&[
+            ("src/index.ts", "import {registerRoot} from 'remotion';import {Root} from './Root';registerRoot(Root);"),
+            ("src/Root.tsx", "import {Composition} from 'remotion';import {Episode,sesudah} from './Episode';export const Root=()=><Composition id=\"E\" component={Episode} durationInFrames={sesudah} fps={30} width={10} height={10}/>;" ),
+            ("src/Episode.tsx", "export const Episode=()=><div><span>halo</span><p>isi</p></div>;\nexport const sesudah=42;\nconst el=<section>{sesudah}</section>;\nimport {tambahan} from './kit';\nexport const total=sesudah+tambahan;"),
+            ("src/kit.ts", "export const tambahan=1;"),
+        ]);
+        let js = bundle_project(&m);
+        assert!(!js.starts_with("ERR:"), "{js}");
+        assert!(!js.contains("export const sesudah"), "export tertelan JSX: {js}");
+        assert!(js.contains("Object.defineProperty(exports,'sesudah'"), "{js}");
+        assert!(js.contains("Object.defineProperty(exports,'total'"), "{js}");
+        assert!(js.contains("__require('src/kit.ts')"), "import sesudah JSX tertelan: {js}");
+        assert!(js.contains("__h('div'"), "{js}");
+    }
+
+    #[test]
+    fn export_async_and_generator_functions() {
+        let m = manifest(&[
+            ("src/index.ts", "import {registerRoot} from 'remotion';import {Root} from './Root';registerRoot(Root);"),
+            ("src/Root.tsx", "import {Composition} from 'remotion';import {ambil,gen,agen} from './kit';export const Root=()=><Composition id=\"E\" component={Root} durationInFrames={1} fps={30} width={10} height={10}/>;" ),
+            ("src/kit.ts", "export async function ambil(){return 1;}\nexport function* gen(){yield 1;}\nexport async function* agen(){yield 2;}"),
+        ]);
+        let js = bundle_project(&m);
+        assert!(!js.starts_with("ERR:"), "{js}");
+        assert!(js.contains("async function ambil"), "{js}");
+        assert!(js.contains("function* gen"), "{js}");
+        assert!(js.contains("async function* agen"), "{js}");
+        assert!(!js.contains("function function"), "{js}");
+        assert!(!js.contains("function**"), "{js}");
+        for name in ["ambil", "gen", "agen"] {
+            assert!(js.contains(&format!("Object.defineProperty(exports,'{name}'")), "{js}");
+        }
+    }
+
+    #[test]
+    fn class_method_modifiers() {
+        let js = transform_code(
+            "abstract class Dasar{abstract jalan():Promise<void>;abstract nama:string;}\
+             class Turunan extends Dasar{\
+             protected override async jalan(){}\
+             public readonly label(){return 'x';}\
+             private static buat(){return new Turunan();}\
+             public get nilai(){return 1;}\
+             private *gen(){yield 1;}\
+             public nama='t';\
+             declare cadangan:string;\
+             foo(x:string):void;\
+             foo(x:unknown){}}",
+            true,
+            &HashMap::new(),
+        )
+        .unwrap();
+        for bad in ["public ", "private ", "protected ", "override ", "abstract ", "declare "] {
+            assert!(!js.contains(bad), "modifier {bad} bocor: {js}");
+        }
+        assert!(js.contains("async jalan()"), "{js}");
+        assert!(js.contains("static buat()"), "{js}");
+        assert!(js.contains("get nilai()"), "{js}");
+        assert!(js.contains("*gen()"), "{js}");
+        assert!(js.contains("foo(x){}"), "overload signature tidak dibuang: {js}");
+    }
+
+    #[test]
+    fn namespace_enum_merge_and_self_reference() {
+        let js = transform_code(
+            "const awal=1\nnamespace N{const rahasia=2;export const x=rahasia;export const y=N.x+1;}\
+             namespace N{export const z=3;}\
+             enum E{A=1,B=A+1,C=E.B+1}\
+             enum E{D=10}\
+             namespace M{export function f(){return N.z;}}",
+            true,
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert!(js.contains("(function(exports)"), "{js}");
+        assert!(js.contains("})(N);"), "{js}");
+        assert!(js.contains("const rahasia=2"), "isi namespace hilang: {js}");
+        // Lewat bundle penuh: export member namespace tidak boleh
+        // ter-hoist jadi export modul.
+        let m = manifest(&[
+            ("src/index.ts", "import {registerRoot} from 'remotion';import {Root} from './Root';registerRoot(Root);"),
+            ("src/Root.tsx", "import {Composition} from 'remotion';import {hasil} from './kit';export const Root=()=><Composition id=\"E\" component={Root} durationInFrames={1} fps={30} width={10} height={10}/>;" ),
+            ("src/kit.ts", "namespace N{const rahasia=2;export const x=rahasia;export const y=N.x+1;}export const hasil=N.y;"),
+        ]);
+        let js2 = bundle_project(&m);
+        assert!(!js2.starts_with("ERR:"), "{js2}");
+        assert!(js2.contains("(function(exports){Object.defineProperty(exports,'x'"),
+            "getter member namespace hilang: {js2}");
+        assert_eq!(js.matches("var E=((").count(), 2, "enum merge: {js}");
+        assert!(js.contains("var E=((__o)"), "{js}");
+        assert!(js.contains("const A=__o['A']"), "self-reference enum: {js}");
+        assert!(js.contains("const E=__o"), "{js}");
+    }
+
+    #[test]
+    fn import_type_from_unknown_erased() {
+        let m = manifest(&[
+            ("src/index.ts", "import {registerRoot} from 'remotion';import {Root} from './Root';registerRoot(Root);"),
+            ("src/Root.tsx", "import {Composition} from 'remotion';\
+             import type {Foo} from 'paket-tidak-ada';\
+             import type Bar from './tidak-ada';\
+             import {type Baz} from 'juga-tidak-ada';\
+             import type * as Ns from 'ns-tidak-ada';\
+             export type {Qux} from 'export-tidak-ada';\
+             export {type Quux} from './export-tidak-ada';\
+             export type * from 'star-tidak-ada';\
+             export const Root=()=><Composition id=\"E\" component={Root} durationInFrames={1} fps={30} width={10} height={10}/>;" ),
+        ]);
+        let js = bundle_project(&m);
+        assert!(!js.starts_with("ERR:"), "{js}");
+        for bad in ["paket-tidak-ada", "tidak-ada", "juga-tidak-ada", "ns-tidak-ada"] {
+            assert!(!js.contains(&format!("__require('{bad}")), "{bad} tidak ter-erase: {js}");
+            assert!(!js.contains(&format!("__require('src/{bad}")), "{bad} tidak ter-erase: {js}");
+        }
+    }
+
+    #[test]
+    fn asset_import_unique_per_path() {
+        let m = manifest(&[
+            ("src/index.ts", "import {registerRoot} from 'remotion';import {Root} from './Root';registerRoot(Root);"),
+            ("src/Root.tsx", "import {Composition} from 'remotion';\
+             import logoA from './a/logo.png';\
+             import logoB from './b/logo.png';\
+             import font from './font.ttf?url';\
+             import suara from './suara.mp3';\
+             export const Root=()=><Composition id=\"E\" component={Root} durationInFrames={1} fps={30} width={10} height={10}/>;" ),
+        ]);
+        let js = bundle_project(&m);
+        assert!(!js.starts_with("ERR:"), "{js}");
+        assert!(js.contains("__modules['asset:src/a/logo.png']"), "{js}");
+        assert!(js.contains("__modules['asset:src/b/logo.png']"), "{js}");
+        assert!(js.contains("__assetValue('src/a/logo.png')"), "{js}");
+        assert!(js.contains("__assetValue('src/font.ttf')"), "{js}");
+        assert!(js.contains("__assetValue('src/suara.mp3')"), "{js}");
+        assert!(!js.contains("asset:logo.png"), "basename collision: {js}");
+        assert!(js.contains("tidak ditemukan di ZIP"), "error aset jelas: {js}");
+    }
+
+    #[test]
+    fn decorator_semantics_and_clear_errors() {
+        let js = transform_code(
+            "function sealed(c){return c;}\
+             function log(t,k,d){return d;}\
+             @sealed class Kotak{@log label(){return 'x';} @log static buat(){return new Kotak();}}\
+             const Biasa=class TanpaDecorator{label(){return 'y';}};",
+            true,
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert!(js.contains("let Kotak=(function(){class Kotak"), "{js}");
+        assert!(js.contains("__decorateMember(Kotak.prototype,'label',[log]);"), "{js}");
+        assert!(js.contains("__decorateMember(Kotak,'buat',[log]);"), "{js}");
+        assert!(js.contains("return __decorateClass([sealed],Kotak);})()"), "{js}");
+        assert!(js.contains("class TanpaDecorator"), "{js}");
+        assert!(!js.contains("let TanpaDecorator=(function"), "class tanpa decorator tidak di-wrap: {js}");
+
+        // export @decorator class
+        let m = manifest(&[
+            ("src/index.ts", "import {registerRoot} from 'remotion';import {Root} from './Root';registerRoot(Root);"),
+            ("src/Root.tsx", "import {Composition} from 'remotion';import {Kotak} from './kit';export const Root=()=><Composition id=\"E\" component={Root} durationInFrames={1} fps={30} width={10} height={10}/>;" ),
+            ("src/kit.ts", "function sealed(c){c.terkunci=true;return c;}\nexport @sealed class Kotak{}"),
+        ]);
+        let js = bundle_project(&m);
+        assert!(!js.starts_with("ERR:"), "{js}");
+        assert!(js.contains("__decorateClass([sealed],Kotak)"), "{js}");
+
+        for (src, needle) in [
+            ("class K{constructor(@Inject() x:string){}}", "decorator parameter"),
+            ("@dec function f(){}", "decorator"),
+            ("class K{@dec accessor x=1;}", "accessor"),
+        ] {
+            let err = transform_code(src, true, &HashMap::new()).unwrap_err();
+            assert!(err.contains(needle), "{src}: {err}");
+        }
+    }
+
+    #[test]
+    fn dynamic_import_meta_tla_generic_jsx() {
+        let m = manifest(&[
+            ("src/index.ts", "import {registerRoot} from 'remotion';import {Root} from './Root';registerRoot(Root);"),
+            ("src/Root.tsx", "import {Composition} from 'remotion';\
+             const nama='./lazy';const muat=()=>import(nama);\
+             const url=import.meta.url;const mode=import.meta.env.MODE;\
+             const glob=import.meta.glob('./*.tsx');\
+             export const Root=()=><Composition id=\"E\" component={Root} durationInFrames={1} fps={30} width={10} height={10}/>;" ),
+        ]);
+        let js = bundle_project(&m);
+        assert!(!js.starts_with("ERR:"), "{js}");
+        assert!(js.contains("__dynImportExpr((nama))"), "{js}");
+        assert!(js.contains("__importMeta.url"), "{js}");
+        assert!(js.contains("__importMeta.env.MODE"), "{js}");
+        assert!(js.contains("__importMeta.glob("), "{js}");
+        assert!(js.contains("dynamic import non-literal"), "{js}");
+
+        for src in ["{ await x; }", "for await (const x of y) {}", "if (x) { await y; }"] {
+            let err = transform_code(src, true, &HashMap::new()).unwrap_err();
+            assert!(err.contains("top-level await"), "{src}: {err}");
+        }
+        let ok = transform_code(
+            "async function f(){for await (const x of y) { await g(x); }}\
+             const h=async()=>await f();\
+             const i=async()=>{await f();};\
+             class K{async jalan(){await f();}}",
+            true,
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert!(ok.contains("for await"), "{ok}");
+
+        let js = transform_code(
+            "const el=<List<Item> items={[]}><span>x</span></List>;",
+            true,
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert!(js.contains("__h(List,{items:([])}"), "{js}");
+    }
+
+    #[test]
+    fn shim_missing_exports() {
+        let m = manifest(&[
+            ("src/index.ts", "import {registerRoot} from 'remotion';import {Root} from './Root';registerRoot(Root);"),
+            ("src/Root.tsx", "import {Composition,Folder,Still,interpolateColors,Html5Audio,Html5Video} from 'remotion';\
+             import {createRef} from 'react';\
+             const ref=createRef();const warna=interpolateColors(0.5,[0,1],['#000','#fff']);\
+             export const Root=()=><Folder name=\"Grup\"><Composition id=\"E\" component={Root} durationInFrames={1} fps={30} width={10} height={10}/><Still id=\"S\" component={Root} width={10} height={10}/></Folder>;" ),
+        ]);
+        let js = bundle_project(&m);
+        assert!(!js.starts_with("ERR:"), "{js}");
+        for needle in ["Folder:function", "Still:function", "interpolateColors:interpolateColors",
+                       "Html5Audio:function", "Html5Video:function", "createRef:function"] {
+            assert!(js.contains(needle), "shim {needle} hilang: {js}");
+        }
+    }
+
+    #[test]
+    fn delay_render_pending_and_capture_waits() {
+        let m = manifest(&[
+            ("src/index.ts", "import {registerRoot} from 'remotion';import {Root} from './Root';registerRoot(Root);"),
+            ("src/Root.tsx", "import {Composition,delayRender,continueRender} from 'remotion';\
+             export const Root=()=><Composition id=\"E\" component={Root} durationInFrames={1} fps={30} width={10} height={10}/>;" ),
+        ]);
+        let js = bundle_project(&m);
+        assert!(!js.starts_with("ERR:"), "{js}");
+        for needle in ["__delayHandles", "delayRender:__delayRender",
+                       "continueRender:__continueRender",
+                       "__delayPending().length===0)return first",
+                       "delayRender tidak selesai dalam 25 detik",
+                       "!window.__rendering)__queueRerender"] {
+            assert!(js.contains(needle), "{needle}: {js}");
+        }
+    }
+
+    #[test]
+    fn jsx_depth_limit_clear_error() {
+        let mut src = String::from("const el=");
+        for _ in 0..250 {
+            src.push_str("<div>");
+        }
+        src.push('x');
+        for _ in 0..250 {
+            src.push_str("</div>");
+        }
+        src.push(';');
+        let err = transform_code(&src, true, &HashMap::new()).unwrap_err();
+        assert!(err.contains("JSX bersarang terlalu dalam"), "{err}");
+        // Kedalaman wajar tetap jalan.
+        let mut src = String::from("const el=");
+        for _ in 0..50 {
+            src.push_str("<div>");
+        }
+        src.push('x');
+        for _ in 0..50 {
+            src.push_str("</div>");
+        }
+        src.push(';');
+        assert!(transform_code(&src, true, &HashMap::new()).is_ok());
     }
 
 }

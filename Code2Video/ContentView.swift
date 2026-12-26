@@ -282,6 +282,14 @@ struct ContentView: View {
     @State private var previewFrame: Int = 0
     @State private var bottomBarHeight: CGFloat = 96
 
+    /// Ada render/load yang jalan (mode mana pun): picker, mode switch,
+    /// dan pengaturan render dikunci supaya tidak ada render ganda atau
+    /// parameter berubah di tengah jalan.
+    private var isBusy: Bool {
+        engine.isRendering || projectEngine.isRendering
+            || projectEngine.isLoading || isLoadingProject
+    }
+
     static let presets: [ResolutionPreset] = [
         ResolutionPreset(id: "1080x1920", label: "1080×1920 Vertikal", width: 1080, height: 1920),
         ResolutionPreset(id: "720x1280", label: "720×1280 Vertikal", width: 720, height: 1280),
@@ -379,7 +387,7 @@ struct ContentView: View {
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 6) {
-                Text("0.1.4 beta")
+                Text("0.1.5 beta")
                     .font(.system(.caption2, design: .monospaced).weight(.medium))
                     .foregroundStyle(Theme.accent)
                     .padding(.horizontal, 8)
@@ -471,6 +479,8 @@ struct ContentView: View {
             }
         }
         .frame(height: 52)
+        .disabled(isBusy)
+        .opacity(isBusy ? 0.6 : 1)
     }
 
     private func modeButton(title: String, icon: String, value: String, width: CGFloat) -> some View {
@@ -567,6 +577,8 @@ struct ContentView: View {
         .onChange(of: renderEngineChoice) { _, value in
             MetalFrameConverter.shared.mode = value
         }
+        .disabled(engine.isRendering || projectEngine.isRendering)
+        .opacity(engine.isRendering || projectEngine.isRendering ? 0.5 : 1)
     }
 
     private func timecode(frame: Int, fps: Int) -> String {
@@ -753,6 +765,8 @@ struct ContentView: View {
                 }
                 .padding(.vertical, 2)
             }
+            .disabled(engine.isRendering)
+            .opacity(engine.isRendering ? 0.5 : 1)
         }
     }
 
@@ -790,6 +804,8 @@ struct ContentView: View {
                         .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
                 }
                 .accessibilityLabel(t("Muat ulang preview", "Reload preview"))
+                .disabled(engine.isRendering)
+                .opacity(engine.isRendering ? 0.5 : 1)
             }
             VStack(spacing: 10) {
                 timelineRuler(fraction: Double(previewFrame)
@@ -865,6 +881,7 @@ struct ContentView: View {
                     .accessibilityHidden(true)
                     Rectangle().fill(Theme.hairline).frame(width: 1)
                     TextEditor(text: $code)
+                        .disabled(engine.isRendering)
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(Theme.text)
                         .frame(minHeight: 260)
@@ -959,6 +976,8 @@ struct ContentView: View {
                 .foregroundStyle(Theme.muted)
         }
         .cardStyle()
+        .disabled(engine.isRendering)
+        .opacity(engine.isRendering ? 0.5 : 1)
     }
 
     // MARK: - Proyek ZIP
@@ -986,6 +1005,8 @@ struct ContentView: View {
                             .frame(width: 44, height: 44)
                     }
                     .accessibilityLabel(t("Muat ulang daftar ZIP", "Reload ZIP list"))
+                    .disabled(isBusy)
+                    .opacity(isBusy ? 0.5 : 1)
                 }
                 if folderZips.isEmpty {
                     VStack(spacing: 10) {
@@ -1053,8 +1074,8 @@ struct ContentView: View {
                                     radius: 10, y: 4)
                         }
                         .buttonStyle(.plain)
-                        .disabled(isLoadingProject || projectEngine.isRendering)
-                        .opacity(isLoadingProject || projectEngine.isRendering ? 0.5 : 1)
+                        .disabled(isBusy)
+                        .opacity(isBusy ? 0.5 : 1)
                         .accessibilityLabel(t("Proyek \(url.lastPathComponent), \(fileSizeText(url))", "Project \(url.lastPathComponent), \(fileSizeText(url))"))
                         .accessibilityAddTraits(selected ? [.isSelected] : [])
                     }
@@ -1080,6 +1101,8 @@ struct ContentView: View {
                     .secondaryButton()
                 }
                 .buttonStyle(.plain)
+                .disabled(isBusy)
+                .opacity(isBusy ? 0.5 : 1)
             }
 
             if let cfg = projectEngine.config {
@@ -1141,7 +1164,7 @@ struct ContentView: View {
                         }
                         VStack(spacing: 10) {
                             timelineRuler(fraction: cfg.durationInFrames > 1
-                                ? scrubFrame / Double(cfg.durationInFrames - 1) : 0)
+                                ? min(max(scrubFrame / Double(cfg.durationInFrames - 1), 0), 1) : 0)
                             stageBox(aspect: CGFloat(cfg.width) / CGFloat(cfg.height)) {
                                 ProjectPreviewWebView(webView: wv)
                             } chip: {
@@ -1162,13 +1185,18 @@ struct ContentView: View {
                                     .frame(width: 64, alignment: .leading)
                                 Slider(value: $scrubFrame,
                                        in: 0...Double(max(cfg.durationInFrames - 1, 1)), step: 1)
-                                    .disabled(projectEngine.isRendering)
-                                    .opacity(projectEngine.isRendering ? 0.4 : 1)
+                                    .disabled(projectEngine.isRendering || projectEngine.isLoading)
+                                    .opacity(projectEngine.isRendering || projectEngine.isLoading ? 0.4 : 1)
                                     .accessibilityLabel(t("Frame preview", "Preview frame"))
                                     .accessibilityValue(t("Frame \(Int(scrubFrame)) dari \(cfg.durationInFrames)", "Frame \(Int(scrubFrame)) of \(cfg.durationInFrames)"))
                                     .onChange(of: scrubFrame) { _, v in
-                                        guard !projectEngine.isRendering else { return }
-                                        Task { try? await projectEngine.preview(frame: Int(v)) }
+                                        guard !projectEngine.isRendering,
+                                              !projectEngine.isLoading else { return }
+                                        // Clamp + conflation di engine:
+                                        // scrub cepat tidak menumpuk eval JS.
+                                        let clamped = min(max(Int(v), 0),
+                                                          max(cfg.durationInFrames - 1, 0))
+                                        Task { try? await projectEngine.preview(frame: clamped) }
                                     }
                                 Text("/ \(cfg.durationInFrames)")
                                     .font(.system(.caption, design: .monospaced))
@@ -1277,16 +1305,21 @@ struct ContentView: View {
         case .failure(let error):
             errorMessage = error.localizedDescription
         case .success(let url):
+            guard !isBusy else { return }
             projectResultURL = nil
             selectedZipPath = url.path
             isLoadingProject = true
             Task {
                 defer { isLoadingProject = false }
                 do {
-                    let project = try ProjectImporter.importZip(url: url)
+                    // Impor (baca ZIP + inflate + bundle Rust) di thread
+                    // background: ZIP besar tidak membekukan UI.
+                    let project = try await Task.detached(priority: .userInitiated) {
+                        try ProjectImporter.importZip(url: url)
+                    }.value
                     projectName = project.name
-                    scrubFrame = 30
-                    _ = try await projectEngine.load(project: project)
+                    let cfg = try await projectEngine.load(project: project)
+                    scrubFrame = Double(min(30, max(cfg.durationInFrames - 1, 0)))
                 } catch {
                     errorMessage = error.localizedDescription
                 }
@@ -1295,6 +1328,7 @@ struct ContentView: View {
     }
 
     private func startProjectRender() {
+        guard !isBusy else { return }
         MetalFrameConverter.shared.mode = renderEngineChoice
         projectResultURL = nil
         Task {
@@ -1369,6 +1403,7 @@ struct ContentView: View {
     // MARK: - Actions
 
     private func startRender() {
+        guard !isBusy else { return }
         MetalFrameConverter.shared.mode = renderEngineChoice
         resultURL = nil
         let html = code
@@ -1475,14 +1510,21 @@ struct PreviewWebView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(onFrame: onFrame) }
 
     func makeUIView(context: Context) -> WKWebView {
+        // Konfigurasi aman yang sama dengan webview render: data store
+        // non-persistent + blokir jaringan remote. Rule list di-compile
+        // async (sekali, lalu cache), jadi load pertama menunggu itu.
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.userContentController.add(context.coordinator, name: "frame")
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.isOpaque = true
         webView.backgroundColor = .black
         webView.scrollView.isScrollEnabled = false
+        webView.navigationDelegate = context.coordinator
+        context.coordinator.webView = webView
         context.coordinator.lastToken = token
-        webView.loadHTMLString(html, baseURL: nil)
+        context.coordinator.load(html: html, token: token)
         return webView
     }
 
@@ -1490,16 +1532,39 @@ struct PreviewWebView: UIViewRepresentable {
         context.coordinator.onFrame = onFrame
         if context.coordinator.lastToken != token {
             context.coordinator.lastToken = token
-            webView.loadHTMLString(html, baseURL: nil)
+            context.coordinator.load(html: html, token: token)
         }
     }
 
-    final class Coordinator: NSObject, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         var lastToken: Int = -1
         var onFrame: (Int) -> Void
+        weak var webView: WKWebView?
+        private var lastHTML: String = ""
+        private var terminateReloads = 0
+        private var ruleListInstalled = false
 
         init(onFrame: @escaping (Int) -> Void) {
             self.onFrame = onFrame
+        }
+
+        /// Muat HTML setelah content rule list pemblokir jaringan
+        /// terpasang; token basi (preview sudah diganti) diabaikan.
+        func load(html: String, token: Int) {
+            lastHTML = html
+            Task { @MainActor [weak self] in
+                guard let self, self.lastToken == token,
+                      let webView = self.webView else { return }
+                let ruleList = await C2VWebPolicy.shared.ruleList()
+                guard self.lastToken == token else { return }
+                // Pasang rule list ke controller webview yang sudah ada
+                // (configuration webview tidak bisa diganti setelah dibuat).
+                if !self.ruleListInstalled, let ruleList {
+                    self.ruleListInstalled = true
+                    webView.configuration.userContentController.add(ruleList)
+                }
+                webView.loadHTMLString(html, baseURL: nil)
+            }
         }
 
         func userContentController(_ userContentController: WKUserContentController,
@@ -1507,6 +1572,23 @@ struct PreviewWebView: UIViewRepresentable {
             guard message.name == "frame",
                   let frame = (message.body as? NSNumber)?.intValue else { return }
             DispatchQueue.main.async { [onFrame] in onFrame(frame) }
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            decisionHandler(c2vNavigationAllowed(navigationAction) ? .allow : .cancel)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            terminateReloads = 0
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            // Proses web mati (memori): muat ulang preview, maks 3x
+            // berturut-turut supaya tidak loop reload selamanya.
+            guard terminateReloads < 3, !lastHTML.isEmpty else { return }
+            terminateReloads += 1
+            load(html: lastHTML, token: lastToken)
         }
     }
 }

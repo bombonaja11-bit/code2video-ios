@@ -29,12 +29,23 @@ import java.util.ArrayDeque
  */
 object AudioMuxer {
 
-    fun mux(videoFile: File, audioFile: File, outFile: File, durationSec: Double) {
+    fun mux(
+        videoFile: File,
+        audioFile: File,
+        outFile: File,
+        durationSec: Double,
+        isCancelled: () -> Boolean = { false },
+    ) {
         if (outFile.exists()) outFile.delete()
         outFile.parentFile?.mkdirs()
-        val session = MuxSession(videoFile, audioFile, outFile, durationSec)
+        val session = MuxSession(videoFile, audioFile, outFile, durationSec, isCancelled)
         try {
             session.run()
+        } catch (e: RenderCancelledException) {
+            // Batal bukan kegagalan mux: jangan dibungkus/fallback
+            // ke video silent oleh pemanggil.
+            outFile.delete()
+            throw e
         } catch (e: IllegalStateException) {
             outFile.delete()
             throw e
@@ -76,12 +87,15 @@ object AudioMuxer {
         private val audioFile: File,
         private val outFile: File,
         durationSec: Double,
+        private val isCancelled: () -> Boolean,
     ) {
+        // Cap durasi: nilai absurd/NaN tidak boleh membuat
+        // durationUs * sampleRate overflow di setup().
         private val durationUs: Long =
             if (durationSec > 0.0 && durationSec.isFinite()) {
-                (durationSec * 1_000_000.0).toLong()
+                (minOf(durationSec, MAX_DURATION_SEC) * 1_000_000.0).toLong()
             } else {
-                Long.MAX_VALUE / 4L
+                (MAX_DURATION_SEC * 1_000_000.0).toLong()
             }
 
         private var videoExtractor: MediaExtractor? = null
@@ -121,6 +135,7 @@ object AudioMuxer {
             setup()
             var lastProgressMs = System.currentTimeMillis()
             while (true) {
+                if (isCancelled()) throw RenderCancelledException()
                 var progressed = false
                 if (rawPcm) {
                     progressed = pumpRawPcm() || progressed
@@ -160,6 +175,7 @@ object AudioMuxer {
             if (audioSamplesWritten == 0) {
                 throw IllegalStateException("Audio tidak menghasilkan sampel AAC")
             }
+            if (isCancelled()) throw RenderCancelledException()
             val activeMuxer = muxer ?: throw IllegalStateException("muxer sudah dilepas")
             activeMuxer.stop()
         }
@@ -254,7 +270,8 @@ object AudioMuxer {
                 0L
             }
             val audioDurationUs = maxOf(durationUs - audioStartPtsUs, 0L)
-            maxPcmSamples = audioDurationUs * sampleRate.toLong() / 1_000_000L
+            maxPcmSamples = audioDurationUs / 1_000_000L * sampleRate.toLong() +
+                audioDurationUs % 1_000_000L * sampleRate.toLong() / 1_000_000L
 
             val createdMuxer = MediaMuxer(
                 outFile.absolutePath,
@@ -352,9 +369,21 @@ object AudioMuxer {
                 return true
             }
             val buffer = activeDecoder.getInputBuffer(inputIndex)
-                ?: throw IllegalStateException("Input buffer decoder audio null")
+            if (buffer == null) {
+                // Kembalikan buffer kosong: buffer ter-dequeue yang
+                // tidak di-queue bocor dan codec macet.
+                try {
+                    activeDecoder.queueInputBuffer(inputIndex, 0, 0, 0L, 0)
+                } catch (ignored: Exception) {
+                }
+                throw IllegalStateException("Input buffer decoder audio null")
+            }
             val sampleSize = extractor.sampleSize
             if (sampleSize > buffer.capacity().toLong()) {
+                try {
+                    activeDecoder.queueInputBuffer(inputIndex, 0, 0, 0L, 0)
+                } catch (ignored: Exception) {
+                }
                 throw IllegalStateException(
                     "Sampel audio terlalu besar untuk decoder " +
                         "($sampleSize byte > ${buffer.capacity()} byte)"
@@ -378,6 +407,11 @@ object AudioMuxer {
         private fun pumpDecoderOutput(): Boolean {
             val activeDecoder = decoder ?: return false
             if (pcmSourceDone) return false
+            // Backpressure: antrean PCM terbatas. Decoder berhenti
+            // dipompa sampai encoder AAC mengonsumsi; tanpa ini
+            // decoder yang lebih cepat dari encoder menumpuk PCM
+            // seluruh durasi di RAM (OOM di audio panjang).
+            if (pcmQueuedBytes >= MAX_PCM_QUEUE_BYTES) return false
             val info = MediaCodec.BufferInfo()
             val index = activeDecoder.dequeueOutputBuffer(info, 0L)
             return when {
@@ -429,6 +463,7 @@ object AudioMuxer {
         private fun pumpRawPcm(): Boolean {
             val extractor = audioExtractor ?: return false
             if (pcmSourceDone) return false
+            if (pcmQueuedBytes >= MAX_PCM_QUEUE_BYTES) return false
             val sampleTime = extractor.sampleTime
             if (sampleTime < 0L || sampleTime >= durationUs) {
                 pcmSourceDone = true
@@ -493,7 +528,13 @@ object AudioMuxer {
                 return true
             }
             val buffer = activeEncoder.getInputBuffer(inputIndex)
-                ?: throw IllegalStateException("Input buffer encoder AAC null")
+            if (buffer == null) {
+                try {
+                    activeEncoder.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
+                } catch (ignored: Exception) {
+                }
+                throw IllegalStateException("Input buffer encoder AAC null")
+            }
             val capacityAligned = buffer.capacity() / frameBytes * frameBytes
             var feedBytes = minOf(
                 pcmQueuedBytes,
@@ -531,6 +572,12 @@ object AudioMuxer {
         private fun pumpEncoderOutput(): Boolean {
             val activeEncoder = encoder ?: return false
             if (encoderDone) return false
+            // Sampel AAC tertunda (menunggu interleave video) juga
+            // terbatas; writeReadySamples mengosongkannya mengikuti
+            // PTS video, jadi ini tidak deadlock.
+            // Sebelum muxer start tetap pompa: format-changed encoder
+            // harus bisa tercapai untuk memulai muxer.
+            if (muxerStarted && pendingAudio.size >= MAX_PENDING_AUDIO_SAMPLES) return false
             val info = MediaCodec.BufferInfo()
             val index = activeEncoder.dequeueOutputBuffer(info, 0L)
             return when {
@@ -705,6 +752,10 @@ object AudioMuxer {
             private const val MAX_RAW_SAMPLE_SIZE = 4L * 1024L * 1024L
             private const val MAX_VIDEO_SAMPLE_SIZE = 64L * 1024L * 1024L
             private const val WATCHDOG_MS = 15_000L
+            private const val MAX_DURATION_SEC = 3_600.0
+            /** ~5 detik PCM stereo 48 kHz; cukup untuk pipeline AAC. */
+            private const val MAX_PCM_QUEUE_BYTES = 1L * 1024 * 1024
+            private const val MAX_PENDING_AUDIO_SAMPLES = 256
         }
     }
 }

@@ -6,7 +6,7 @@
 
 **Render Remotion projects and code to MP4, entirely on your iPhone.**
 
-[![Version 0.1.4 beta](https://img.shields.io/badge/version-0.1.4_beta-d9a441)](https://github.com/xexel-dev/code2video/releases)
+[![Version 0.1.5 beta](https://img.shields.io/badge/version-0.1.5_beta-d9a441)](https://github.com/xexel-dev/code2video/releases)
 [![iOS 17+](https://img.shields.io/badge/iOS-17%2B-000000?logo=apple&logoColor=white)](#install)
 [![Android 8+](https://img.shields.io/badge/Android-8%2B-3DDC84?logo=android&logoColor=white)](#android)
 [![MIT License](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
@@ -87,7 +87,9 @@ Supported:
 - Light TypeScript: common annotations, `type`/`interface`, `enum`,
   `namespace`, `as`/`satisfies`, generics, class fields, JSX
   elements/attributes/children/fragments/spread/entities.
-- CSS/image/font/JSON imports (stubbed/embedded), `@/` and `~/` aliases
+- CSS/image/font/JSON imports (stubbed/embedded), binary assets
+  (image/font/audio/video) imported from `src/` embedded by full path,
+  `@/` and `~/` aliases
   to `src/`, re-exports, literal dynamic imports.
 - Stored + deflate ZIPs, ZIP64, backslash paths; mp3/wav/m4a/aac/flac/
   caf/aiff audio from `public/`.
@@ -212,7 +214,7 @@ Code2Video also runs on Android (8.0+, arm64). Same Rust core via JNI,
 Kotlin + Jetpack Compose shell with the same Liquid Glass look, Indonesian/
 English toggle, and in-app credit.
 
-- **Install:** download `Code2Video-0.1.4-beta.apk` from the
+- **Install:** download `Code2Video-0.1.5-beta.apk` from the
   [latest release](https://github.com/xexel-dev/code2video/releases) and
   sideload it (allow installs from your browser/files app). The APK is
   debug-signed, so Android may warn about an unknown developer.

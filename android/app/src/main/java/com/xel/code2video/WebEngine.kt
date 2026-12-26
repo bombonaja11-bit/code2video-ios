@@ -7,6 +7,7 @@ import android.view.View
 import android.os.Handler
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -43,6 +44,14 @@ class WebEngine(context: Context, hardwareLayer: Boolean = true) {
     private val webView: WebView
     private var destroyed = false
 
+    /** Renderer WebView mati (OOM/crash): engine tidak bisa dipakai lagi. */
+    private var rendererGone = false
+
+    // Continuation load/eval yang sedang menunggu, supaya bisa
+    // digagalkan saat renderer mati alih-alih menggantung sampai
+    // timeout 30/120 detik. Hanya disentuh di main thread.
+    private val pendingFailures = mutableListOf<(Throwable) -> Unit>()
+
     init {
         check(Looper.myLooper() == Looper.getMainLooper()) {
             "WebEngine harus dibuat di main thread"
@@ -70,6 +79,7 @@ class WebEngine(context: Context, hardwareLayer: Boolean = true) {
         // Konten selalu inline (loadDataWithBaseURL); tidak ada akses file.
         settings.allowFileAccess = false
         settings.allowContentAccess = false
+        webView.webViewClient = makeClient(onFinished = null, onMainFrameError = null)
         resize(DEFAULT_WIDTH, DEFAULT_HEIGHT)
     }
 
@@ -124,30 +134,25 @@ class WebEngine(context: Context, hardwareLayer: Boolean = true) {
      */
     suspend fun load(html: String) {
         checkMainThread("load")
-        check(!destroyed) { "WebEngine sudah di-destroy" }
+        check(!destroyed) { goneMessage() }
         try {
             withTimeout(LOAD_TIMEOUT_MS) {
                 suspendCancellableCoroutine<Unit> { cont ->
-                    webView.webViewClient = object : WebViewClient() {
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            if (cont.isActive) cont.resume(Unit)
-                        }
-
-                        override fun onReceivedError(
-                            view: WebView?,
-                            request: WebResourceRequest?,
-                            error: WebResourceError?,
-                        ) {
-                            if (request?.isForMainFrame == true && cont.isActive) {
-                                cont.resumeWithException(
-                                    IllegalStateException(
-                                        "WebView gagal memuat halaman: " +
-                                            (error?.description?.toString() ?: "error tidak dikenal")
-                                    )
-                                )
-                            }
-                        }
+                    val fail: (Throwable) -> Unit = { e ->
+                        if (cont.isActive) cont.resumeWithException(e)
                     }
+                    pendingFailures += fail
+                    cont.invokeOnCancellation { pendingFailures -= fail }
+                    webView.webViewClient = makeClient(
+                        onFinished = {
+                            pendingFailures -= fail
+                            if (cont.isActive) cont.resume(Unit)
+                        },
+                        onMainFrameError = { message ->
+                            pendingFailures -= fail
+                            fail(IllegalStateException(message))
+                        },
+                    )
                     webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
                 }
             }
@@ -179,11 +184,17 @@ class WebEngine(context: Context, hardwareLayer: Boolean = true) {
      */
     suspend fun eval(js: String): String? {
         checkMainThread("eval")
-        check(!destroyed) { "WebEngine sudah di-destroy" }
+        check(!destroyed) { goneMessage() }
         val raw: String? = try {
             withTimeout(EVAL_TIMEOUT_MS) {
                 suspendCancellableCoroutine<String?> { cont ->
+                    val fail: (Throwable) -> Unit = { e ->
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+                    pendingFailures += fail
+                    cont.invokeOnCancellation { pendingFailures -= fail }
                     webView.evaluateJavascript(js) { result ->
+                        pendingFailures -= fail
                         if (cont.isActive) cont.resume(result)
                     }
                 }
@@ -203,6 +214,9 @@ class WebEngine(context: Context, hardwareLayer: Boolean = true) {
         checkMainThread("destroy")
         if (destroyed) return
         destroyed = true
+        val failures = pendingFailures.toList()
+        pendingFailures.clear()
+        failures.forEach { it(IllegalStateException(goneMessage())) }
         try {
             webView.stopLoading()
             (webView.parent as? ViewGroup)?.removeView(webView)
@@ -210,6 +224,63 @@ class WebEngine(context: Context, hardwareLayer: Boolean = true) {
             webView.destroy()
         } catch (e: Exception) {
             // Destroy tidak boleh menggagalkan jalur cleanup render.
+        }
+    }
+
+    private fun goneMessage(): String =
+        if (rendererGone) {
+            "Proses renderer WebView mati (memori habis/crash); " +
+                "muat ulang proyek untuk mencoba lagi"
+        } else {
+            "WebEngine sudah di-destroy"
+        }
+
+    /**
+     * Client WebView bersama. [onRenderProcessGone] wajib ditangani:
+     * tanpa override, renderer yang mati (OOM saat proyek three.js
+     * berat) membunuh seluruh app. Di sini load/eval yang menunggu
+     * digagalkan dengan pesan jelas, WebView di-destroy, dan engine
+     * ditandai tidak bisa dipakai lagi (pemanggil membuat engine baru).
+     */
+    private fun makeClient(
+        onFinished: (() -> Unit)?,
+        onMainFrameError: ((String) -> Unit)?,
+    ): WebViewClient = object : WebViewClient() {
+        override fun onPageFinished(view: WebView?, url: String?) {
+            onFinished?.invoke()
+        }
+
+        override fun onReceivedError(
+            view: WebView?,
+            request: WebResourceRequest?,
+            error: WebResourceError?,
+        ) {
+            if (request?.isForMainFrame == true) {
+                onMainFrameError?.invoke(
+                    "WebView gagal memuat halaman: " +
+                        (error?.description?.toString() ?: "error tidak dikenal")
+                )
+            }
+        }
+
+        override fun onRenderProcessGone(
+            view: WebView,
+            detail: RenderProcessGoneDetail,
+        ): Boolean {
+            rendererGone = true
+            destroyed = true
+            val failures = pendingFailures.toList()
+            pendingFailures.clear()
+            val error = IllegalStateException(goneMessage())
+            failures.forEach { it(error) }
+            try {
+                (webView.parent as? ViewGroup)?.removeView(webView)
+                webView.removeAllViews()
+                webView.destroy()
+            } catch (e: Exception) {
+                // Renderer sudah mati; destroy best-effort saja.
+            }
+            return true
         }
     }
 

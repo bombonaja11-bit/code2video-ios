@@ -52,6 +52,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 // Tema Liquid Glass, cerminan Theme di iOS ContentView.swift.
@@ -418,13 +419,17 @@ class MainActivity : ComponentActivity() {
 private fun App() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var en by remember { mutableStateOf(false) }
+    var en by remember { mutableStateOf(RenderPrefs.loadEnglish(ctx)) }
     fun t(id: String, e: String) = if (en) e else id
     var mode by remember { mutableStateOf(0) } // 0 zip, 1 code
     var renderMode by remember { mutableStateOf(RenderPrefs.loadMode(ctx)) }
     var showSettings by remember { mutableStateOf(false) }
     var gpu by remember { mutableStateOf<GpuInfo?>(null) }
     LaunchedEffect(Unit) { gpu = withContext(Dispatchers.Default) { GpuDetector.detect() } }
+    // Bersihkan hasil/audio cache >24 jam dari sesi sebelumnya.
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { RenderEngine.cleanupStaleCache(ctx) }
+    }
     var project by remember { mutableStateOf<ImportedProject?>(null) }
     var config by remember { mutableStateOf<ProjectConfig?>(null) }
     var engine by remember { mutableStateOf<WebEngine?>(null) }
@@ -434,6 +439,7 @@ private fun App() {
     var cancelled by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<File?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
+    var importing by remember { mutableStateOf(false) }
     var code by remember { mutableStateOf("") }
     var codeEngine by remember { mutableStateOf<WebEngine?>(null) }
     var codeFrame by remember { mutableIntStateOf(0) }
@@ -448,7 +454,14 @@ private fun App() {
         if (mode != 1 || code.isEmpty()) return@LaunchedEffect
         val e = codeEngine ?: WebEngine(ctx, hardwareLayer = renderMode != RenderMode.STANDARD)
             .also { eng -> eng.addFrameBridge { f -> codeFrame = f }; codeEngine = eng }
-        runCatching { RenderEngine.loadCodePreview(e, codePreviewHtml(code)) }
+        try {
+            RenderEngine.loadCodePreview(e, codePreviewHtml(code))
+        } catch (ex: Exception) {
+            // Renderer mati/gagal muat: buang engine supaya muat
+            // ulang berikutnya membuat WebView baru.
+            runCatching { e.destroy() }
+            if (codeEngine === e) codeEngine = null
+        }
     }
     LaunchedEffect(mode, progress >= 0f) {
         codeEngine?.let { e ->
@@ -458,34 +471,92 @@ private fun App() {
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
+        // Impor saat render berjalan dilarang: engine preview dan
+        // state proyek/config tidak boleh berganti di tengah render.
+        if (progress >= 0f || importing) {
+            status = t(
+                "Tunggu render/impor selesai dulu sebelum memilih ZIP lain",
+                "Wait for the current render/import before picking another ZIP",
+            )
+            return@rememberLauncherForActivityResult
+        }
+        importing = true
         scope.launch {
             status = t("Memuat proyek…", "Loading project…")
+            var imported: ImportedProject? = null
             try {
                 val name = queryName(ctx, uri)
-                val data = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)!!.readBytes() }
+                val data = withContext(Dispatchers.IO) { readZipBounded(ctx, uri) }
                 val p = withContext(Dispatchers.Default) { ProjectImporter.importZip(ctx, name, data) }
-                project = p; result = null; frame = 0f
+                imported = p
                 val e = engine ?: WebEngine(ctx, hardwareLayer = renderMode != RenderMode.STANDARD).also { engine = it }
-                config = RenderEngine.loadProject(ctx, e, p)
-                status = "${p.name} · ${config!!.width}×${config!!.height} · ${config!!.fps} fps · ${config!!.durationInFrames} frame"
+                val loadedConfig = RenderEngine.loadProject(ctx, e, p)
+                // Project/config lama baru diganti setelah load sukses;
+                // audio proyek lama dibersihkan dari cache.
+                val oldAudio = project?.audioFile
+                val oldResult = result
+                project = p; config = loadedConfig; result = null; frame = 0f
+                if (oldAudio != null && oldAudio != p.audioFile) oldAudio.delete()
+                oldResult?.delete()
+                status = "${p.name} · ${loadedConfig.width}×${loadedConfig.height} · ${loadedConfig.fps} fps · ${loadedConfig.durationInFrames} frame"
                 runCatching { RenderEngine.previewFrame(e, 0) }
-            } catch (ex: Exception) { status = ex.message ?: "Error" }
+            } catch (ex: OutOfMemoryError) {
+                imported?.audioFile?.delete()
+                project?.audioFile?.delete()
+                result?.delete()
+                project = null; config = null; result = null; frame = 0f
+                runCatching { engine?.destroy() }
+                engine = null
+                status = t(
+                    "Memori habis saat memuat proyek; ZIP terlalu besar untuk HP ini",
+                    "Out of memory loading project; ZIP too large for this phone",
+                )
+            } catch (ex: Exception) {
+                // Load gagal: config/project lama dibersihkan supaya
+                // tidak ada pasangan config lama + proyek baru yang
+                // bisa ter-render, dan engine (mungkin renderer-nya
+                // mati) dibuat ulang pada impor berikutnya.
+                imported?.audioFile?.delete()
+                project?.audioFile?.delete()
+                result?.delete()
+                project = null; config = null; result = null; frame = 0f
+                runCatching { engine?.destroy() }
+                engine = null
+                status = ex.message ?: "Error"
+            } finally {
+                importing = false
+            }
         }
     }
 
     fun render() {
-        cancelled = false; progress = 0f; result = null
+        if (progress >= 0f || importing) return
+        // Snapshot parameter: ganti mode/bahasa/setting di tengah
+        // render tidak mengubah render yang sedang berjalan.
+        val renderModeSnapshot = renderMode
+        val modeSnapshot = mode
+        val projectSnapshot = project
+        val configSnapshot = config
+        val codeSnapshot = code
+        cancelled = false; progress = 0f
         job = scope.launch {
             try {
-                val r = if (mode == 0) {
-                    val p = project ?: error(t("Pilih ZIP dulu", "Pick a ZIP first"))
-                    val c = config ?: error(t("Proyek belum dimuat", "Project not loaded"))
-                    RenderEngine.renderProject(ctx, p, c, renderMode, { f, s -> progress = f; status = s }, { cancelled })
+                val r = if (modeSnapshot == 0) {
+                    val p = projectSnapshot ?: error(t("Pilih ZIP dulu", "Pick a ZIP first"))
+                    val c = configSnapshot ?: error(t("Proyek belum dimuat", "Project not loaded"))
+                    RenderEngine.renderProject(ctx, p, c, renderModeSnapshot, { f, s -> progress = f; status = s }, { cancelled })
                 } else {
-                    RenderEngine.renderCode(ctx, code, 1080, 1920, 30, 5.0, renderMode, { f, s -> progress = f; status = s }, { cancelled })
+                    RenderEngine.renderCode(ctx, codeSnapshot, 1080, 1920, 30, 5.0, renderModeSnapshot, { f, s -> progress = f; status = s }, { cancelled })
                 }
+                val oldResult = result
                 result = r.file
+                if (oldResult != null && oldResult != r.file) oldResult.delete()
                 status = (r.audioWarning ?: t("Selesai", "Done")) + " · " + r.file.name
+            } catch (ex: OutOfMemoryError) {
+                status = t(
+                    "Memori habis saat render; turunkan resolusi/sederhanakan proyek",
+                    "Out of memory while rendering; lower the resolution/simplify the project",
+                )
             } catch (ex: Exception) { status = ex.message ?: "Error" }
             progress = -1f
         }
@@ -514,7 +585,7 @@ private fun App() {
                 }
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        "0.1.4 beta", color = Amber, fontFamily = FontFamily.Monospace,
+                        "0.1.5 beta", color = Amber, fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp, fontWeight = FontWeight.Medium,
                         modifier = Modifier.clip(CircleShape).background(Amber.copy(alpha = 0.28f))
                             .border(1.dp, Amber.copy(alpha = 0.55f), CircleShape)
@@ -557,6 +628,7 @@ private fun App() {
                     SectionLabel(t("Proyek Remotion", "Remotion project"))
                     PrimaryButton(
                         t("Pilih ZIP proyek Remotion", "Pick Remotion project ZIP"),
+                        enabled = progress < 0f && !importing,
                         modifier = Modifier.fillMaxWidth(),
                     ) { picker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
                     if (config != null) {
@@ -741,7 +813,7 @@ private fun App() {
                 }
             }
             Text(
-                "Code2Video 0.1.4 beta · by @xexvyl", color = Muted, fontSize = 12.sp,
+                "Code2Video 0.1.5 beta · by @xexvyl", color = Muted, fontSize = 12.sp,
                 modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
             )
         }
@@ -769,7 +841,7 @@ private fun App() {
             } else {
                 PrimaryButton(
                     "▶  " + t("Render jadi video", "Render to video"),
-                    enabled = mode == 1 || config != null,
+                    enabled = !importing && (mode == 1 || config != null),
                     modifier = Modifier.fillMaxWidth(),
                 ) { render() }
             }
@@ -796,7 +868,10 @@ private fun App() {
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(t("Bahasa", "Language"), color = Muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                        SlidingPill(labels = listOf("ID", "EN"), selected = if (en) 1 else 0, height = 40.dp) { en = it == 1 }
+                        SlidingPill(labels = listOf("ID", "EN"), selected = if (en) 1 else 0, height = 40.dp) {
+                            en = it == 1
+                            RenderPrefs.saveEnglish(ctx, en)
+                        }
                     }
                     Column(
                         Modifier.fillMaxWidth()
@@ -851,6 +926,34 @@ private fun App() {
                 }
             }
         }
+    }
+}
+
+/**
+ * Baca ZIP dari picker dengan batas [ProjectImporter.MAX_ZIP_BYTES]:
+ * stream dibaca per potong dan ditolak begitu melewati batas,
+ * bukan readBytes() tanpa batas yang OOM duluan sebelum cap impor.
+ */
+private fun readZipBounded(ctx: android.content.Context, uri: Uri): ByteArray {
+    val input = ctx.contentResolver.openInputStream(uri)
+        ?: throw IllegalStateException("File ZIP tidak bisa dibuka")
+    input.use { stream ->
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val read = stream.read(buffer)
+            if (read < 0) break
+            total += read.toLong()
+            if (total > ProjectImporter.MAX_ZIP_BYTES.toLong()) {
+                throw IllegalStateException(
+                    "ZIP terlalu besar (maks " +
+                        "${ProjectImporter.MAX_ZIP_BYTES / (1024 * 1024)} MB)"
+                )
+            }
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
     }
 }
 

@@ -15,8 +15,10 @@ import java.nio.ByteBuffer
  *
  * Input memakai `COLOR_FormatYUV420Flexible` dan [MediaCodec.getInputImage]
  * supaya layout plane (row/pixel stride, planar vs semi-planar) mengikuti
- * encoder perangkat. Konversi ARGB -> YUV420 BT.601 limited-range dengan
- * aritmetika integer; chroma dirata-rata dari blok 2x2.
+ * encoder perangkat. Konversi ARGB -> YUV420 BT.709 limited-range dengan
+ * aritmetika integer; chroma dirata-rata dari blok 2x2. Metadata warna
+ * BT.709/limited/SDR ditulis ke format encoder dan track muxer supaya
+ * player tidak menebak BT.601 (warna meleset, terutama hijau/merah).
  *
  * Tidak thread-safe: semua panggilan dari satu thread yang sama
  * (RenderEngine memakai Dispatchers.Default secara serial).
@@ -42,6 +44,13 @@ class H264Encoder(
     private var eosReceived = false
     private var lastFrameIndex = -1
 
+    /**
+     * Dicek di loop tunggu input/output (termasuk saat [finish]) supaya
+     * tombol batal efektif juga di tahap menyelesaikan file, bukan
+     * hanya antar frame. Di-set RenderEngine sebelum start.
+     */
+    var isCancelled: () -> Boolean = { false }
+
     /** Buffer piksel ARGB dipakai ulang antar frame. */
     private val pixels: IntArray
 
@@ -66,6 +75,10 @@ class H264Encoder(
             "lebar dan tinggi video harus genap untuk H.264 (dapat ${width}x$height)"
         }
         require(fps > 0) { "fps tidak valid: $fps" }
+        // Long: width*height Int bisa overflow jadi kecil/negatif.
+        require(width.toLong() * height.toLong() <= ProjectImporter.MAX_PIXELS) {
+            "resolusi terlalu besar: ${width}x$height"
+        }
         pixels = IntArray(width * height)
     }
 
@@ -85,6 +98,18 @@ class H264Encoder(
             bitrate.coerceIn(100_000L, 100_000_000L).toInt(),
         )
         format.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+        // Metadata warna eksplisit, cocok dengan konversi BT.709 di
+        // argbToYuv420. Sebagian encoder mengabaikannya di input;
+        // onOutputFormatChanged memasangnya lagi ke format track.
+        format.setInteger(
+            MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709,
+        )
+        format.setInteger(
+            MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED,
+        )
+        format.setInteger(
+            MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO,
+        )
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         // Profil/level sengaja tidak dipaksa: encoder perangkat memilih
         // yang didukung (memaksa High@4.1 gagal di sebagian perangkat
@@ -188,14 +213,30 @@ class H264Encoder(
         }
         val activeCodec = codec ?: throw IllegalStateException("codec sudah dilepas")
         val inputIndex = dequeueInputBuffer(activeCodec)
-        val image = activeCodec.getInputImage(inputIndex)
-            ?: throw IllegalStateException(
-                "Encoder H.264 perangkat ini tidak memberi input Image " +
-                    "(COLOR_FormatYUV420Flexible tidak didukung)"
-            )
-        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-        argbToYuv420(image)
         val ptsUs = frameIndex.toLong() * 1_000_000L / fps.toLong()
+        try {
+            val image = activeCodec.getInputImage(inputIndex)
+                ?: throw IllegalStateException(
+                    "Encoder H.264 perangkat ini tidak memberi input Image " +
+                        "(COLOR_FormatYUV420Flexible tidak didukung)"
+                )
+            bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+            argbToYuv420(image)
+        } catch (e: Exception) {
+            // Buffer yang sudah di-dequeue wajib dikembalikan kosong;
+            // kalau tidak, buffer bocor dan codec macet selamanya.
+            try {
+                activeCodec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
+            } catch (ignored: Exception) {
+            }
+            throw e
+        } catch (e: OutOfMemoryError) {
+            try {
+                activeCodec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
+            } catch (ignored: Exception) {
+            }
+            throw e
+        }
         // Size 0: isi frame didefinisikan Image, bukan ByteBuffer
         // (pola yang sama dipakai CTS Android untuk input Image).
         activeCodec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
@@ -212,7 +253,16 @@ class H264Encoder(
         finished = true
         val activeCodec = codec ?: throw IllegalStateException("codec sudah dilepas")
         try {
+            if (isCancelled()) throw RenderCancelledException()
             val inputIndex = dequeueInputBuffer(activeCodec)
+            if (isCancelled()) {
+                // Kembalikan buffer kosong sebelum batal (anti bocor).
+                try {
+                    activeCodec.queueInputBuffer(inputIndex, 0, 0, 0L, 0)
+                } catch (ignored: Exception) {
+                }
+                throw RenderCancelledException()
+            }
             val ptsUs = (lastFrameIndex.toLong() + 1L) * 1_000_000L / fps.toLong()
             activeCodec.queueInputBuffer(
                 inputIndex, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM,
@@ -273,6 +323,7 @@ class H264Encoder(
     private fun dequeueInputBuffer(activeCodec: MediaCodec): Int {
         val deadline = System.currentTimeMillis() + INPUT_TIMEOUT_MS
         while (true) {
+            if (isCancelled()) throw RenderCancelledException()
             val index = activeCodec.dequeueInputBuffer(10_000L)
             if (index >= 0) return index
             // Bebaskan output supaya input buffer kembali tersedia.
@@ -291,6 +342,16 @@ class H264Encoder(
         val info = MediaCodec.BufferInfo()
         val deadline = System.currentTimeMillis() + INPUT_TIMEOUT_MS
         while (true) {
+            // Deadline + batal dicek tiap iterasi, bukan hanya saat
+            // TRY_AGAIN_LATER: codec yang terus mengembalikan kode
+            // info/sampel tanpa EOS tidak boleh menggantung finish().
+            if (isCancelled()) throw RenderCancelledException()
+            if (System.currentTimeMillis() > deadline) {
+                throw IllegalStateException(
+                    "Encoder H.264 macet >10 detik saat drain output" +
+                        if (endOfStream) " (menunggu EOS)" else ""
+                )
+            }
             val index = activeCodec.dequeueOutputBuffer(
                 info,
                 if (endOfStream) 10_000L else 0L,
@@ -339,7 +400,24 @@ class H264Encoder(
             throw IllegalStateException("Format output encoder berubah dua kali")
         }
         val activeMuxer = muxer ?: throw IllegalStateException("muxer sudah dilepas")
-        trackIndex = activeMuxer.addTrack(activeCodec.outputFormat)
+        val outputFormat = activeCodec.outputFormat
+        // Encoder sering tidak meneruskan metadata warna ke format
+        // output; pasang BT.709/limited/SDR di format track supaya
+        // MP4 final berlabel benar untuk player.
+        try {
+            outputFormat.setInteger(
+                MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709,
+            )
+            outputFormat.setInteger(
+                MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED,
+            )
+            outputFormat.setInteger(
+                MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO,
+            )
+        } catch (ignored: Exception) {
+            // Metadata gagal dipasang bukan alasan menggagalkan render.
+        }
+        trackIndex = activeMuxer.addTrack(outputFormat)
         activeMuxer.start()
         muxerStarted = true
         // Tulis sampel yang sempat keluar sebelum format diketahui.
@@ -363,6 +441,11 @@ class H264Encoder(
             duplicate.position(info.offset)
             duplicate.limit(info.offset + info.size)
             duplicate.get(bytes)
+            if (pendingSamples.size >= MAX_PENDING_SAMPLES) {
+                throw IllegalStateException(
+                    "Encoder H.264 tidak kunjung memberi format output"
+                )
+            }
             pendingSamples += PendingSample(bytes, info.presentationTimeUs, info.flags)
         }
     }
@@ -370,10 +453,10 @@ class H264Encoder(
     /**
      * ARGB ([pixels]) -> plane Y/U/V [image], menghormati row/pixel
      * stride tiap plane (planar I420 maupun semi-planar NV12/NV21).
-     * BT.601 limited range, integer:
-     * Y  = ( 66R + 129G +  25B + 128) >> 8 + 16   (16..235)
-     * U  = (-38R -  74G + 112B + 128) >> 8 + 128  (16..240)
-     * V  = (112R -  94G -  18B + 128) >> 8 + 128  (16..240)
+     * BT.709 limited range, integer (Kr=0.2126, Kb=0.0722):
+     * Y  = ( 47R + 157G +  16B + 128) >> 8 + 16   (16..235)
+     * U  = (-26R -  86G + 112B + 128) >> 8 + 128  (16..240)
+     * V  = (112R - 102G -  10B + 128) >> 8 + 128  (16..240)
      * Chroma dari rata-rata RGB blok 2x2. Alpha diabaikan
      * (frame JPEG proyek opak; PNG kode transparan jadi hitam).
      */
@@ -395,6 +478,16 @@ class H264Encoder(
         // ByteBuffer.put absolut per byte (cara lama) jauh lebih
         // lambat: bounds-check + akses direct buffer 3 juta kali
         // per frame 1080x1920.
+        // Stride dari encoder bisa absurd di perangkat rusak: cek
+        // Long sebelum alokasi plane (overflow Int = alokasi kecil
+        // lalu IndexOutOfBounds di tengah frame).
+        require(yRowStride.toLong() * height <= MAX_PLANE_BYTES) {
+            "row stride encoder tidak masuk akal: $yRowStride"
+        }
+        require(uRowStride.toLong() * halfH <= MAX_PLANE_BYTES &&
+            vRowStride.toLong() * halfH <= MAX_PLANE_BYTES) {
+            "row stride chroma encoder tidak masuk akal: $uRowStride/$vRowStride"
+        }
         if (yPixelStride == 1) {
             if (yPlane.size < yRowStride * height) yPlane = ByteArray(yRowStride * height)
         }
@@ -443,9 +536,9 @@ class H264Encoder(
                     ((p10 shr 8) and 0xFF) + ((p11 shr 8) and 0xFF)) shr 2
                 val b = ((p00 and 0xFF) + (p01 and 0xFF) +
                     (p10 and 0xFF) + (p11 and 0xFF)) shr 2
-                val u = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128)
+                val u = (((-26 * r - 86 * g + 112 * b + 128) shr 8) + 128)
                     .coerceIn(16, 240).toByte()
-                val v = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128)
+                val v = (((112 * r - 102 * g - 10 * b + 128) shr 8) + 128)
                     .coerceIn(16, 240).toByte()
                 val cx = x / 2
                 when {
@@ -494,11 +587,13 @@ class H264Encoder(
         val r = (pixel shr 16) and 0xFF
         val g = (pixel shr 8) and 0xFF
         val b = pixel and 0xFF
-        val y = ((66 * r + 129 * g + 25 * b + 128) shr 8) + 16
+        val y = ((47 * r + 157 * g + 16 * b + 128) shr 8) + 16
         return y.coerceIn(16, 235)
     }
 
     companion object {
         private const val INPUT_TIMEOUT_MS = 10_000L
+        private const val MAX_PENDING_SAMPLES = 64
+        private const val MAX_PLANE_BYTES = 64L * 1024 * 1024
     }
 }

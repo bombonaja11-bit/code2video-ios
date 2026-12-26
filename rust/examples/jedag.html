@@ -1,61 +1,133 @@
-<!DOCTYPE html>
-<html><head><meta charset="utf-8">
-<style>html,body{margin:0;padding:0;background:#000;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style>
-</head><body>
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jedag Beat</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0b0614; height: 100%; overflow: hidden; }
+  canvas#c { width: 100%; height: 100%; display: block; }
+</style>
+</head>
+<body>
 <canvas id="c"></canvas>
 <script>
-// Kontrak Code2Video: canvas#c + renderFrame(t, frame, fps)
-// t = detik. Gambar HANYA dari t supaya render deterministik.
+// Contoh bawaan Code2Video: jedag jedug mengikuti beat.
+// Deterministik: semua gerakan hanya dari t (detik), tanpa Date.now()
+// dan tanpa Math.random(), jadi tiap frame render selalu sama.
+var BPM = 140;
+function seeded(i) {
+  var x = Math.sin(i * 127.1 + 311.7) * 43758.5453;
+  return x - Math.floor(x);
+}
 function renderFrame(t, frame, fps) {
   var c = document.getElementById('c');
-  var x = c.getContext('2d');
+  var ctx = c.getContext('2d');
   var W = c.width, H = c.height;
-  var bpm = 140;
-  var beat = (t * bpm / 60) % 1;              // 0..1 tiap ketukan
-  var pulse = Math.pow(1 - beat, 2);          // hentakan di awal beat
-  var hue = (t * 40) % 360;
+  var u = Math.min(W, H) / 1080; // satuan desain (basis lebar 1080)
 
-  var g = x.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, 'hsl(' + hue + ',80%,14%)');
-  g.addColorStop(1, 'hsl(' + ((hue + 90) % 360) + ',85%,6%)');
-  x.fillStyle = g;
-  x.fillRect(0, 0, W, H);
+  var beat = t * BPM / 60;               // posisi beat saat ini
+  var phase = beat - Math.floor(beat);   // 0 tepat di beat, -> 1
+  var pulse = Math.exp(-phase * 5);      // hentakan: besar di beat, meluruh
+  var beatIndex = Math.floor(beat);
 
-  // cincin jedag
-  for (var i = 0; i < 4; i++) {
-    var r = (beat + i / 4) % 1;
-    x.beginPath();
-    x.arc(W / 2, H / 2, r * W * 0.75, 0, Math.PI * 2);
-    x.strokeStyle = 'hsla(' + ((hue + 180) % 360) + ',100%,70%,' + (1 - r) * 0.55 + ')';
-    x.lineWidth = 6 + pulse * 14;
-    x.stroke();
+  // Latar gradasi yang berdenyut terang tiap beat.
+  var g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, pulse > 0.55 ? '#3b1054' : '#1d0b33');
+  g.addColorStop(0.55, '#12081f');
+  g.addColorStop(1, '#07030d');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  var cx = W / 2, cy = H * 0.42;
+
+  // Cincin gelombang menyebar dari tengah tiap beat.
+  for (var r = 0; r < 3; r++) {
+    var rp = (phase + r / 3) % 1;
+    ctx.beginPath();
+    ctx.arc(cx, cy, (140 + rp * 620) * u, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(217,164,65,' + (0.35 * (1 - rp)).toFixed(3) + ')';
+    ctx.lineWidth = (10 - rp * 7) * u;
+    ctx.stroke();
   }
 
-  // teks memantul + zoom beat
-  var scale = 1 + pulse * 0.28;
-  var bounce = Math.abs(Math.sin(t * Math.PI * bpm / 60)) * H * 0.03;
-  x.save();
-  x.translate(W / 2, H / 2 - bounce);
-  x.rotate(Math.sin(t * 2.2) * 0.045 * (1 + pulse));
-  x.scale(scale, scale);
-  x.textAlign = 'center';
-  x.textBaseline = 'middle';
-  x.font = '900 ' + (W * 0.19) + 'px Arial, sans-serif';
-  x.shadowColor = 'hsla(' + ((hue + 180) % 360) + ',100%,65%,0.9)';
-  x.shadowBlur = 40 + pulse * 70;
-  x.fillStyle = '#ffffff';
-  x.fillText('JEDAG!', 0, 0);
-  x.shadowBlur = 0;
-  x.font = '700 ' + (W * 0.045) + 'px Arial, sans-serif';
-  x.fillStyle = 'rgba(255,255,255,0.85)';
-  x.fillText('render dari kode, di iPhone', 0, W * 0.16);
-  x.restore();
+  // Shake jedag: geser acak ter-seed per beat, amplitudo mengikuti pulse.
+  var shake = pulse * 26 * u;
+  var sx = (seeded(beatIndex * 2) - 0.5) * 2 * shake;
+  var sy = (seeded(beatIndex * 2 + 1) - 0.5) * 2 * shake;
 
-  // bar beat di bawah
-  x.fillStyle = 'rgba(255,255,255,0.18)';
-  x.fillRect(W * 0.1, H * 0.9, W * 0.8, 10);
-  x.fillStyle = '#fff';
-  x.fillRect(W * 0.1, H * 0.9, W * 0.8 * beat, 10);
+  ctx.save();
+  ctx.translate(cx + sx, cy + sy);
+  var zoom = 1 + pulse * 0.16;
+  ctx.scale(zoom, zoom);
+  ctx.rotate((seeded(beatIndex) - 0.5) * 0.05 * pulse);
+
+  // Piringan utama dengan bayangan kontak lembut di bawahnya.
+  ctx.beginPath();
+  ctx.ellipse(0, 330 * u, 300 * u, 46 * u, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.fill();
+
+  var disc = ctx.createRadialGradient(-90 * u, -110 * u, 40 * u, 0, 0, 330 * u);
+  disc.addColorStop(0, '#ffe9b0');
+  disc.addColorStop(0.45, '#d9a441');
+  disc.addColorStop(1, '#8a5a14');
+  ctx.beginPath();
+  ctx.arc(0, 0, 320 * u, 0, Math.PI * 2);
+  ctx.fillStyle = disc;
+  ctx.fill();
+
+  // Alur piringan + label tengah.
+  ctx.strokeStyle = 'rgba(60,35,5,0.35)';
+  for (var ring = 1; ring <= 4; ring++) {
+    ctx.beginPath();
+    ctx.arc(0, 0, (320 - ring * 42) * u, 0, Math.PI * 2);
+    ctx.lineWidth = 5 * u;
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.arc(0, 0, 118 * u, 0, Math.PI * 2);
+  ctx.fillStyle = '#17102b';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(0, 0, 26 * u, 0, Math.PI * 2);
+  ctx.fillStyle = '#f5ead2';
+  ctx.fill();
+
+  // Penanda putaran supaya rotasi piringan terlihat.
+  var ang = t * 1.8;
+  ctx.beginPath();
+  ctx.arc(Math.cos(ang) * 250 * u, Math.sin(ang) * 250 * u, 20 * u, 0, Math.PI * 2);
+  ctx.fillStyle = '#fff6dd';
+  ctx.fill();
+  ctx.restore();
+
+  // Judul menghentak skala tiap beat.
+  ctx.save();
+  ctx.translate(cx + sx * 0.5, H * 0.72 + sy * 0.5);
+  var titleZoom = 1 + pulse * 0.22;
+  ctx.scale(titleZoom, titleZoom);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '900 ' + Math.round(190 * u) + 'px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillText('JEDAG', 8 * u, 10 * u);
+  ctx.fillStyle = '#f7ecd4';
+  ctx.fillText('JEDAG', 0, 0);
+  ctx.font = '700 ' + Math.round(64 * u) + 'px system-ui, sans-serif';
+  ctx.fillStyle = '#d9a441';
+  ctx.fillText(BPM + ' BPM', 0, 150 * u);
+  ctx.restore();
+
+  // Equalizer bar di bawah: tinggi dari beat + variasi ter-seed.
+  var bars = 24, barW = W * 0.86 / bars, baseY = H * 0.94;
+  for (var i = 0; i < bars; i++) {
+    var wave = 0.35 + 0.65 * Math.abs(Math.sin(t * 3.1 + i * 0.85));
+    var h = (30 + pulse * 190 * wave * (0.5 + seeded(i + beatIndex * 31))) * u;
+    ctx.fillStyle = i % 4 === 0 ? '#d9a441' : 'rgba(247,236,212,0.75)';
+    ctx.fillRect(W * 0.07 + i * barW + barW * 0.18, baseY - h, barW * 0.64, h);
+  }
 }
 </script>
-</body></html>
+</body>
+</html>

@@ -2,12 +2,15 @@ import Foundation
 import Compression
 
 /// Proyek Remotion dari ZIP yang sudah dibundle Rust jadi satu JS.
-struct ImportedProject {
+struct ImportedProject: Sendable {
     var name: String
     var bundleJS: String
     var audioURL: URL?
     var audioName: String?
-    /// Gambar public/ sebagai data URI, kunci nama file + path relatif.
+    /// Aset biner (gambar/font/audio/video) sebagai data URI untuk
+    /// window.__assets: public/ berkunci nama file + path relatif +
+    /// path penuh, src/ berkunci path penuh (mis. "src/a/logo.png")
+    /// persis yang dicari __assetValue bundler.
     var assets: [String: String] = [:]
     /// Format mesin (video.json + scripts/mesin.js), bukan Remotion.
     var isMesin: Bool = false
@@ -35,9 +38,21 @@ private struct ZipEntry: Decodable {
 enum ProjectImporter {
     /// Baca ZIP: daftar entry dari core Rust (c2v_zip_entries), ekstrak
     /// teks sumber + audio, lalu bundle lewat c2v_bundle_project.
+    /// Cap ukuran supaya ZIP raksasa/rusak jadi error jelas, bukan OOM.
+    private static let maxZipBytes = 512 * 1024 * 1024
+    private static let maxEntryBytes = 256 * 1024 * 1024
+    private static let maxManifestBytes = 64 * 1024 * 1024
+    private static let maxAssetsBytes = 64 * 1024 * 1024
+    private static let maxEntries = 10_000
+
     static func importZip(url: URL) throws -> ImportedProject {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+           size > maxZipBytes {
+            throw ProjectImportError.message(
+                "ZIP terlalu besar (\(size / 1024 / 1024) MB, maks 512 MB); kecilkan proyek / kompres asetnya")
+        }
         let data = try Data(contentsOf: url)
 
         let json: String = data.withUnsafeBytes { raw in
@@ -48,6 +63,10 @@ enum ProjectImporter {
             throw ProjectImportError.message(String(json.dropFirst(4)))
         }
         let entries = try JSONDecoder().decode([ZipEntry].self, from: Data(json.utf8))
+        guard entries.count <= maxEntries else {
+            throw ProjectImportError.message(
+                "ZIP berisi \(entries.count) file (maks \(maxEntries)); hapus node_modules dari ZIP")
+        }
 
         // Akar proyek = folder yang mengandung src/index.*
         let indexNames = ["src/index.ts", "src/index.tsx", "src/index.js",
@@ -77,16 +96,31 @@ enum ProjectImporter {
         let sourceExts = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".json",
                           ".css", ".scss", ".sass", ".less", ".svg"]
         let audioExts = [".mp3", ".m4a", ".wav", ".aac", ".flac", ".caf", ".aiff"]
-        let imageMimes: [String: String] = [
+        // Aset biner yang di-embed ke __assets sebagai data URI:
+        // gambar/font public/ (staticFile) DAN gambar/font/audio/
+        // video src/ (import './logo.png' dll. — bundler me-resolve
+        // ke __assetValue('src/...'), jadi file-nya wajib ada di
+        // __assets; URL relatif gagal di halaman app).
+        let assetMimes: [String: String] = [
             ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
             ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
-            ".avif": "image/avif",
-            // Font public/ juga aset: staticFile('font.ttf') harus
-            // jadi data URI, URL relatif gagal di halaman app.
+            ".avif": "image/avif", ".ico": "image/x-icon",
             ".ttf": "font/ttf", ".otf": "font/otf",
             ".woff": "font/woff", ".woff2": "font/woff2",
+            ".eot": "application/vnd.ms-fontobject",
+            ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4",
+            ".aac": "audio/aac", ".ogg": "audio/ogg", ".flac": "audio/flac",
+            ".mp4": "video/mp4", ".webm": "video/webm",
+            ".mov": "video/quicktime",
         ]
+        // Audio/video public/ ditangani native (mux/placeholder),
+        // bukan __assets: jangan embed data URI raksasa yang tak dipakai.
+        let avExts: Set<String> = [".mp3", ".wav", ".m4a", ".aac", ".ogg",
+                                   ".flac", ".mp4", ".webm", ".mov"]
+        let maxAssetBytes = 32 * 1024 * 1024
 
+        var manifestBytes = 0
+        var assetsBytes = 0
         for entry in entries where entry.name.hasPrefix(prefix) && !entry.name.hasSuffix("/") {
             let rel = String(entry.name.dropFirst(prefix.count))
             if rel.contains("__MACOSX") || rel.hasPrefix("node_modules/")
@@ -98,21 +132,45 @@ enum ProjectImporter {
                 && !lower.hasSuffix("tsconfig.json")
             let isAudio = rel.hasPrefix("public/")
                 && audioExts.contains(where: { lower.hasSuffix($0) })
-            let imageExt = imageMimes.keys.first(where: { lower.hasSuffix($0) })
-            let isImage = rel.hasPrefix("public/") && imageExt != nil
-            guard isSource || isAudio || isImage else { continue }
+            let assetExt = assetMimes.keys.first(where: { lower.hasSuffix($0) })
+            let isAsset = assetExt != nil
+                && (rel.hasPrefix("src/")
+                    || (rel.hasPrefix("public/") && !avExts.contains(assetExt!)))
+            guard isSource || isAudio || isAsset else { continue }
             if isAudio {
                 audioCandidates.append(((rel as NSString).lastPathComponent, rel, entry))
                 continue
             }
+            // Aset biner di atas cap dilewati tanpa diekstrak (bukan
+            // menggagalkan impor); __assetValue nanti error jelas
+            // menyebut path-nya bila memang diimpor proyek.
+            if isAsset && !isSource && entry.size > maxAssetBytes { continue }
             let raw = try extract(entry: entry, from: data)
             if isSource {
+                manifestBytes += raw.count
+                guard manifestBytes <= maxManifestBytes else {
+                    throw ProjectImportError.message(
+                        "kode sumber proyek terlalu besar (maks 64 MB); hapus file besar dari ZIP")
+                }
                 manifest[rel] = String(decoding: raw, as: UTF8.self)
             }
-            if isImage, let ext = imageExt, raw.count <= 8 * 1024 * 1024 {
-                let uri = "data:\(imageMimes[ext]!);base64,\(raw.base64EncodedString())"
-                assets[(rel as NSString).lastPathComponent] = uri
-                assets[String(rel.dropFirst("public/".count))] = uri
+            if isAsset, let ext = assetExt, raw.count <= maxAssetBytes {
+                assetsBytes += raw.count
+                guard assetsBytes <= maxAssetsBytes else {
+                    throw ProjectImportError.message(
+                        "aset biner proyek terlalu besar (maks total 64 MB); kompres gambar/font/audio-nya")
+                }
+                let uri = "data:\(assetMimes[ext]!);base64,\(raw.base64EncodedString())"
+                // Kunci path penuh selalu: "src/a/logo.png" /
+                // "public/a/logo.png" — dua file bernama sama di
+                // folder berbeda tidak bertabrakan.
+                assets[rel] = uri
+                if rel.hasPrefix("public/") {
+                    // Kunci lama staticFile: nama file + path relatif
+                    // tanpa public/.
+                    assets[(rel as NSString).lastPathComponent] = uri
+                    assets[String(rel.dropFirst("public/".count))] = uri
+                }
             }
         }
         // Audio: utamakan audio.mp3, selain itu urutan nama pertama.
@@ -123,9 +181,8 @@ enum ProjectImporter {
         var audioName: String?
         if let chosen = audioCandidates.first {
             let raw = try extract(entry: chosen.entry, from: data)
-            let tmp = FileManager.default.temporaryDirectory
-                .appendingPathComponent("c2v-audio-\(Int(Date().timeIntervalSince1970))")
-                .appendingPathExtension((chosen.rel as NSString).pathExtension)
+            let tmp = c2vTmpURL(stem: "audio",
+                                ext: (chosen.rel as NSString).pathExtension)
             try raw.write(to: tmp)
             audioURL = tmp
             audioName = chosen.name
@@ -202,18 +259,23 @@ enum ProjectImporter {
         if let voEntry {
             let raw = try extract(entry: voEntry, from: data)
             voB64 = "\"" + raw.base64EncodedString() + "\""
-            let tmp = FileManager.default.temporaryDirectory
-                .appendingPathComponent("c2v-vo-\(Int(Date().timeIntervalSince1970)).mp3")
+            let tmp = c2vTmpURL(stem: "vo", ext: "mp3")
             try raw.write(to: tmp)
             audioURL = tmp
             audioName = (voEntry.name as NSString).lastPathComponent
         }
         let specJSON = spec.trimmingCharacters(in: .whitespacesAndNewlines)
         let shim = String(cString: c2v_mesin_shim_js())
+        // window.THREE dipasang DARI vendor (window.__THREE, dimuat
+        // shell sebelum bundle ini) atau three.min.js lokal SEBELUM
+        // mesin.js jalan: mesin.js memakai global THREE di top-level,
+        // alias di shim (setelah mesin.js) datang terlambat.
+        let threeAlias = "if(window.__THREE&&!window.THREE)window.THREE=window.__THREE;"
+            + "if(window.THREE&&!window.__THREE)window.__THREE=window.THREE;\n"
         let bundle = vendorMarker
             + "window.__mesinSpec=\(specJSON);window.__mesinVoB64=\(voB64);"
             + "window.__mesinFontB64=\(fontB64);\n"
-            + threeJS + mesinJS + "\n" + shim
+            + threeJS + threeAlias + mesinJS + "\n" + shim
         let projectName = prefix.split(separator: "/").last.map(String.init)
             ?? url.deletingPathExtension().lastPathComponent
         return ImportedProject(name: projectName, bundleJS: bundle,
@@ -226,13 +288,23 @@ enum ProjectImporter {
     /// compression_decode_buffer mengharapkan stream DEFLATE mentah
     /// (tanpa header zlib 2 byte) — persis format method 8 di ZIP.
     private static func extract(entry: ZipEntry, from data: Data) throws -> Data {
+        // Ukuran dari header ZIP tidak dipercaya: negatif/raksasa/
+        // overflow jadi error jelas, bukan crash subdata/Data(count:).
+        guard entry.dataOffset >= 0, entry.compressedSize >= 0, entry.size >= 0,
+              entry.size <= maxEntryBytes,
+              entry.dataOffset <= data.count,
+              entry.compressedSize <= data.count - entry.dataOffset else {
+            throw ProjectImportError.message(
+                "ZIP rusak: entry \(entry.name) di luar file atau ukurannya tidak wajar")
+        }
         let start = entry.dataOffset
         let end = start + entry.compressedSize
-        guard start >= 0, end <= data.count else {
-            throw ProjectImportError.message("ZIP rusak: entry \(entry.name) di luar file")
-        }
         let compressed = data.subdata(in: start..<end)
         if entry.method == 0 {
+            guard compressed.count == entry.size else {
+                throw ProjectImportError.message(
+                    "ZIP rusak: entry \(entry.name) ukuran stored tidak cocok")
+            }
             return compressed
         }
         guard entry.method == 8 else {

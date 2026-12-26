@@ -33,8 +33,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.xel.code2video
-        MARKETING_VERSION: "0.1.4"
-        CURRENT_PROJECT_VERSION: "14"
+        MARKETING_VERSION: "0.1.5"
+        CURRENT_PROJECT_VERSION: "15"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"

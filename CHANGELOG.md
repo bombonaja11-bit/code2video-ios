@@ -3,6 +3,25 @@
 All notable changes to Code2Video are recorded here.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.5 beta] — 2026-12-26
+
+- Fix: render + preview now wait for `delayRender`/`continueRender`
+  (native polls `__pendingDelayCount()` / awaits `__captureAsync`
+  with a clear timeout) instead of capturing a blank first frame or
+  accepting a Promise as a frame string. iOS and Android.
+- Fix: mesin-format projects get `window.THREE` from the vendored
+  three.js before `scripts/mesin.js` runs (not only in the shim
+  after it), so top-level `THREE` use works without a local
+  `assets/three.min.js`.
+- Fix: binary assets imported from `src/` (image/font/audio/video)
+  are embedded into `__assets` under their full path
+  (e.g. `src/a/logo.png`), so `import logo from './a/logo.png'`
+  resolves; `public/` assets keep their existing keys plus the
+  full path.
+- Restored the three built-in Code-mode examples
+  (`rust/examples/jedag.html`, `partikel.html`, `lirikcode.html`)
+  so the Rust core builds and tests from a fresh checkout.
+
 ## [0.1.4 beta] — 2026-12-26
 
 - Settings menu (gear): language + render engine moved off the main

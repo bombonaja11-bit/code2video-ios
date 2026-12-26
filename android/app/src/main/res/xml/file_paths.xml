@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <cache-path name="videos" path="." />
-    <files-path name="files" path="." />
+    <!-- Hanya folder hasil render yang bisa di-share; cache lain
+         (audio/mix sementara) dan files/ tidak terekspos. -->
+    <cache-path name="results" path="results/" />
 </paths>

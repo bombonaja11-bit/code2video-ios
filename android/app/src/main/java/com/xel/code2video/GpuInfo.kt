@@ -28,6 +28,7 @@ enum class RenderMode {
 object RenderPrefs {
     private const val PREFS = "code2video"
     private const val KEY_MODE = "renderMode"
+    private const val KEY_LANGUAGE = "language"
 
     fun loadMode(context: Context): RenderMode {
         val name = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -39,6 +40,18 @@ object RenderPrefs {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_MODE, mode.name)
+            .apply()
+    }
+
+    /** Bahasa UI tersimpan: true = English, false = Indonesia (default). */
+    fun loadEnglish(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_LANGUAGE, "id") == "en"
+
+    fun saveEnglish(context: Context, english: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LANGUAGE, if (english) "en" else "id")
             .apply()
     }
 }

@@ -1,128 +1,166 @@
-<!DOCTYPE html>
-<html><head><meta charset="utf-8">
-<style>html,body{margin:0;padding:0;background:#000;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style>
-</head><body>
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lirikcode Typing</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0d1117; height: 100%; overflow: hidden; }
+  canvas#c { width: 100%; height: 100%; display: block; }
+</style>
+</head>
+<body>
 <canvas id="c"></canvas>
 <script>
-// Lirikcode: lirik diketik sebagai kode, sinkron dari t saja.
+// Contoh bawaan Code2Video: lirik diketik di editor kode.
+// Deterministik: jumlah karakter terketik hanya dari t (detik),
+// tanpa Date.now() dan tanpa Math.random().
+// Ganti LINES dengan lirikmu; "kind" menentukan warna barisnya:
+// comment (abu), key (ungu), str (hijau), plain (putih).
 var LINES = [
-  { kw: 'const', name: 'hati',   str: '"masih di sini"' },
-  { kw: 'let',   name: 'rindu',  str: '"nggak pergi-pergi"' },
-  { kw: 'if',    name: 'kamu',   str: '"kembali"' },
-  { kw: 'return',name: 'kita',   str: '"mulai lagi"' }
+  { text: '// lagu.mp3 — lirikcode', kind: 'comment' },
+  { text: 'const lagu = {', kind: 'key' },
+  { text: '  judul: "Senja di Kota",', kind: 'str' },
+  { text: '  tempo: 92,', kind: 'plain' },
+  { text: '};', kind: 'key' },
+  { text: '', kind: 'plain' },
+  { text: 'function nyanyi(baris) {', kind: 'key' },
+  { text: '  return baris.toUpperCase();', kind: 'plain' },
+  { text: '}', kind: 'key' },
+  { text: '', kind: 'plain' },
+  { text: 'nyanyi("kita pulang saat senja");', kind: 'str' },
+  { text: 'nyanyi("langit menyimpan cerita");', kind: 'str' },
+  { text: 'nyanyi("dan kota pun bernyanyi");', kind: 'str' }
 ];
-var CHAR_TIME = 0.055;   // detik per karakter
-var LINE_GAP = 0.35;     // jeda antar baris
+var COLORS = {
+  comment: '#8b949e',
+  key: '#d2a8ff',
+  str: '#a5d6a7',
+  plain: '#e6edf3'
+};
+var CHARS_PER_SEC = 14;
+var HOLD_SEC = 2.2; // jeda setelah selesai sebelum mengulang
 
-function lineText(L) {
-  return L.kw + ' ' + L.name + ' = ' + L.str + ';';
+function totalChars() {
+  var n = 0;
+  for (var i = 0; i < LINES.length; i++) n += LINES[i].text.length + 1;
+  return n;
 }
 function renderFrame(t, frame, fps) {
   var c = document.getElementById('c');
-  var x = c.getContext('2d');
+  var ctx = c.getContext('2d');
   var W = c.width, H = c.height;
+  var u = Math.min(W, H) / 1080;
 
-  x.fillStyle = '#0d1117';
-  x.fillRect(0, 0, W, H);
+  // Latar editor + glow lembut di belakang jendela.
+  var g = ctx.createLinearGradient(0, 0, W, H);
+  g.addColorStop(0, '#11161f');
+  g.addColorStop(1, '#0a0e14');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+  var glow = ctx.createRadialGradient(W / 2, H * 0.42, 0, W / 2, H * 0.42, W * 0.85);
+  glow.addColorStop(0, 'rgba(88,120,220,0.20)');
+  glow.addColorStop(1, 'rgba(88,120,220,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, W, H);
 
-  // jendela editor miring ringan (tilt 3D sederhana)
-  var pad = W * 0.07;
-  var winW = W - pad * 2, winH = H * 0.52;
-  var winX = pad, winY = H * 0.24;
-  x.save();
-  x.translate(W / 2, winY + winH / 2);
-  x.transform(1, Math.sin(t * 0.5) * 0.012, -0.035, 1, 0, 0);
-  x.translate(-W / 2, -(winY + winH / 2));
-
-  x.shadowColor = 'rgba(0,0,0,0.6)';
-  x.shadowBlur = 50;
-  x.shadowOffsetY = 24;
-  x.fillStyle = '#161b22';
-  roundRect(x, winX, winY, winW, winH, 26);
-  x.fill();
-  x.shadowBlur = 0; x.shadowOffsetY = 0;
-
-  // title bar + lampu
-  x.fillStyle = '#21262d';
-  roundRect(x, winX, winY, winW, 64, 26);
-  x.fill();
-  x.fillRect(winX, winY + 38, winW, 26);
-  var dots = ['#ff5f57', '#febc2e', '#28c840'];
-  for (var d = 0; d < 3; d++) {
-    x.fillStyle = dots[d];
-    x.beginPath();
-    x.arc(winX + 40 + d * 42, winY + 32, 12, 0, Math.PI * 2);
-    x.fill();
+  // Jendela editor: bayangan, badan, title bar + tombol jendela.
+  var winX = W * 0.07, winY = H * 0.16, winW = W * 0.86, winH = H * 0.62;
+  var radius = 36 * u;
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
   }
-  x.fillStyle = '#8b949e';
-  x.font = '500 26px Menlo, monospace';
-  x.textAlign = 'left';
-  x.textBaseline = 'middle';
-  x.fillText('lirik.js', winX + 180, winY + 34);
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.6)';
+  ctx.shadowBlur = 60 * u;
+  ctx.shadowOffsetY = 24 * u;
+  roundRect(winX, winY, winW, winH, radius);
+  ctx.fillStyle = '#161b24';
+  ctx.fill();
+  ctx.restore();
+  roundRect(winX, winY, winW, winH, radius);
+  ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+  ctx.lineWidth = 2 * u;
+  ctx.stroke();
 
-  // baris kode diketik berurutan
-  var fontSize = Math.max(24, W * 0.036);
-  x.font = fontSize + 'px Menlo, monospace';
-  var lineH = fontSize * 1.9;
-  var startY = winY + 130;
-  var elapsed = t;
-  var cursorX = winX + 44, cursorY = startY;
+  var barH = 92 * u;
+  ctx.save();
+  roundRect(winX, winY, winW, winH, radius);
+  ctx.clip();
+  ctx.fillStyle = '#1d2431';
+  ctx.fillRect(winX, winY, winW, barH);
+  ctx.restore();
+  var dots = ['#ff5f57', '#febc2e', '#28c840'];
+  for (var d = 0; d < dots.length; d++) {
+    ctx.beginPath();
+    ctx.arc(winX + (56 + d * 52) * u, winY + barH / 2, 17 * u, 0, Math.PI * 2);
+    ctx.fillStyle = dots[d];
+    ctx.fill();
+  }
+  ctx.font = '600 ' + Math.round(40 * u) + 'px ui-monospace, Menlo, monospace';
+  ctx.fillStyle = '#9aa7b8';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('lirik.js — Code2Video', winX + winW / 2, winY + barH / 2 + 2 * u);
+
+  // Ketikan: siklus = mengetik semua baris, tahan, lalu ulang.
+  var total = totalChars();
+  var cycleSec = total / CHARS_PER_SEC + HOLD_SEC;
+  var ct = t % cycleSec;
+  var typed = Math.min(total, Math.floor(ct * CHARS_PER_SEC));
+
+  var fontPx = Math.round(47 * u);
+  ctx.font = fontPx + 'px ui-monospace, Menlo, monospace';
+  ctx.textAlign = 'left';
+  var charW = ctx.measureText('M').width;
+  var lineH = 78 * u;
+  var textX = winX + 128 * u;
+  var textY = winY + barH + 84 * u;
+  var budget = typed;
+  var caretX = textX, caretY = textY;
 
   for (var i = 0; i < LINES.length; i++) {
-    var full = lineText(LINES[i]);
-    var dur = full.length * CHAR_TIME;
-    var shown = Math.floor(Math.min(full.length, Math.max(0, elapsed / CHAR_TIME)));
-    var y = startY + i * lineH;
-    if (shown > 0) {
-      drawColored(x, LINES[i], shown, winX + 44, y, fontSize);
-      cursorX = winX + 44 + x.measureText(full.substring(0, shown)).width + 4;
-      cursorY = y;
+    var line = LINES[i];
+    var y = textY + i * lineH;
+    // Nomor baris.
+    ctx.fillStyle = '#4b5768';
+    ctx.textAlign = 'right';
+    ctx.fillText(String(i + 1), winX + 92 * u, y);
+    ctx.textAlign = 'left';
+    if (budget <= 0) continue;
+    var show = Math.min(line.text.length, budget);
+    var visible = line.text.slice(0, show);
+    ctx.fillStyle = COLORS[line.kind] || COLORS.plain;
+    ctx.fillText(visible, textX, y);
+    budget -= line.text.length + 1; // +1 = Enter
+    if (budget < 0 || i === LINES.length - 1) {
+      caretX = textX + visible.length * charW;
+      caretY = y;
     }
-    elapsed -= (dur + LINE_GAP);
-    if (elapsed < 0) break;
+    if (budget < 0) break;
   }
 
-  // kursor berkedip
-  if (Math.floor(t * 2) % 2 === 0) {
-    x.fillStyle = '#58a6ff';
-    x.fillRect(cursorX, cursorY - fontSize * 0.55, fontSize * 0.55, fontSize * 1.1);
+  // Karet berkedip di posisi ketik terakhir.
+  if (Math.floor(t * 1.6) % 2 === 0) {
+    ctx.fillStyle = '#d9a441';
+    ctx.fillRect(caretX + 6 * u, caretY - fontPx * 0.62, 5 * u, fontPx * 1.15);
   }
-  x.restore();
 
-  x.textAlign = 'center';
-  x.font = '700 ' + (W * 0.04) + 'px Arial, sans-serif';
-  x.fillStyle = 'rgba(255,255,255,0.75)';
-  x.fillText('lirikcode dari HP', W / 2, H * 0.86);
-}
-function drawColored(x, L, shown, startX, y, fontSize) {
-  var parts = [
-    { s: L.kw,        col: '#ff7b72' },
-    { s: ' ',         col: '#e6edf3' },
-    { s: L.name,      col: '#79c0ff' },
-    { s: ' = ',       col: '#e6edf3' },
-    { s: L.str,       col: '#a5d6ff' },
-    { s: ';',         col: '#e6edf3' }
-  ];
-  var cx = startX, left = shown;
-  x.textAlign = 'left';
-  x.textBaseline = 'middle';
-  for (var p = 0; p < parts.length && left > 0; p++) {
-    var take = Math.min(parts[p].s.length, left);
-    var txt = parts[p].s.substring(0, take);
-    x.fillStyle = parts[p].col;
-    x.fillText(txt, cx, y);
-    cx += x.measureText(txt).width;
-    left -= take;
-  }
-}
-function roundRect(x, px, py, w, h, r) {
-  x.beginPath();
-  x.moveTo(px + r, py);
-  x.arcTo(px + w, py, px + w, py + h, r);
-  x.arcTo(px + w, py + h, px, py + h, r);
-  x.arcTo(px, py + h, px, py, r);
-  x.arcTo(px, py, px + w, py, r);
-  x.closePath();
+  // Judul bawah jendela.
+  ctx.textAlign = 'center';
+  ctx.font = '800 ' + Math.round(84 * u) + 'px system-ui, sans-serif';
+  ctx.fillStyle = '#eef2f8';
+  ctx.fillText('Lirikcode Typing', W / 2, winY + winH + 150 * u);
+  ctx.font = '500 ' + Math.round(42 * u) + 'px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(190,202,220,0.85)';
+  ctx.fillText('ganti LINES dengan lirikmu sendiri', W / 2, winY + winH + 232 * u);
 }
 </script>
-</body></html>
+</body>
+</html>

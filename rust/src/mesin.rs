@@ -34,70 +34,223 @@ pub fn detect_prefix(names: &[String]) -> Option<String> {
     best
 }
 
-/// Semua angka sesudah `"key":` di JSON (parser mini, cukup untuk
-/// spec format ini yang datar).
-fn numbers_after(spec: &str, key: &str) -> Vec<f64> {
-    let pat = format!("\"{key}\"");
-    let mut out = Vec::new();
-    let mut rest = spec;
-    while let Some(pos) = rest.find(&pat) {
-        rest = &rest[pos + pat.len()..];
-        let rest_trim = rest.trim_start();
-        if let Some(after_colon) = rest_trim.strip_prefix(':') {
-            let after = after_colon.trim_start();
-            let num: String = after
-                .chars()
-                .take_while(|c| c.is_ascii_digit() || matches!(c, '-' | '.' | 'e' | 'E' | '+'))
-                .collect();
-            if let Ok(v) = num.parse::<f64>() {
-                out.push(v);
+/// JSON mini terstruktur: durasi/ukuran/fps hanya dibaca dari path
+/// yang dikenal (subtitle[].akhir, sfx[].t, dst), bukan semua kunci
+/// "t"/"akhir" bersarang di objek lain (false-positive durasi).
+enum Json {
+    Null,
+    Bool,
+    Num(f64),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(Vec<(String, Json)>),
+}
+
+struct JsonParser {
+    chars: Vec<char>,
+    pos: usize,
+}
+
+impl JsonParser {
+    fn ws(&mut self) {
+        while self.pos < self.chars.len() && self.chars[self.pos].is_whitespace() {
+            self.pos += 1;
+        }
+    }
+    fn value(&mut self) -> Option<Json> {
+        self.ws();
+        match self.chars.get(self.pos)? {
+            '{' => {
+                self.pos += 1;
+                let mut obj = Vec::new();
+                loop {
+                    self.ws();
+                    if self.chars.get(self.pos) == Some(&'}') {
+                        self.pos += 1;
+                        break;
+                    }
+                    let key = match self.value()? {
+                        Json::Str(s) => s,
+                        _ => return None,
+                    };
+                    self.ws();
+                    if self.chars.get(self.pos) != Some(&':') {
+                        return None;
+                    }
+                    self.pos += 1;
+                    let val = self.value()?;
+                    obj.push((key, val));
+                    self.ws();
+                    if self.chars.get(self.pos) == Some(&',') {
+                        self.pos += 1;
+                    }
+                }
+                Some(Json::Obj(obj))
+            }
+            '[' => {
+                self.pos += 1;
+                let mut arr = Vec::new();
+                loop {
+                    self.ws();
+                    if self.chars.get(self.pos) == Some(&']') {
+                        self.pos += 1;
+                        break;
+                    }
+                    arr.push(self.value()?);
+                    self.ws();
+                    if self.chars.get(self.pos) == Some(&',') {
+                        self.pos += 1;
+                    }
+                }
+                Some(Json::Arr(arr))
+            }
+            '"' => {
+                self.pos += 1;
+                let mut out = String::new();
+                while let Some(&c) = self.chars.get(self.pos) {
+                    self.pos += 1;
+                    match c {
+                        '"' => return Some(Json::Str(out)),
+                        '\\' => {
+                            let e = *self.chars.get(self.pos)?;
+                            self.pos += 1;
+                            match e {
+                                'n' => out.push('\n'),
+                                't' => out.push('\t'),
+                                'r' => out.push('\r'),
+                                'b' => out.push('\u{0008}'),
+                                'f' => out.push('\u{000c}'),
+                                'u' => {
+                                    let hex: String = self.chars
+                                        .iter().skip(self.pos).take(4).collect();
+                                    self.pos += 4;
+                                    let code = u32::from_str_radix(&hex, 16)
+                                        .unwrap_or(0xfffd);
+                                    out.push(char::from_u32(code)
+                                        .unwrap_or('\u{fffd}'));
+                                }
+                                other => out.push(other),
+                            }
+                        }
+                        _ => out.push(c),
+                    }
+                }
+                None
+            }
+            't' | 'f' | 'n' => {
+                let is_null = self.chars[self.pos] == 'n';
+                while self.pos < self.chars.len()
+                    && self.chars[self.pos].is_alphabetic()
+                {
+                    self.pos += 1;
+                }
+                Some(if is_null { Json::Null } else { Json::Bool })
+            }
+            _ => {
+                let start = self.pos;
+                while self.pos < self.chars.len()
+                    && (self.chars[self.pos].is_ascii_digit()
+                        || matches!(self.chars[self.pos], '-' | '+' | '.' | 'e' | 'E'))
+                {
+                    self.pos += 1;
+                }
+                if start == self.pos {
+                    return None;
+                }
+                let text: String = self.chars[start..self.pos].iter().collect();
+                text.parse::<f64>().ok().map(Json::Num)
             }
         }
     }
-    out
 }
 
-/// Ukuran [lebar, tinggi] dari `"ukuran": [w, h]`.
-pub fn ukuran(spec: &str) -> Option<(u32, u32)> {
-    let pos = spec.find("\"ukuran\"")?;
-    let rest = &spec[pos..];
-    let open = rest.find('[')?;
-    let close = rest.find(']')?;
-    if close < open {
-        return None;
-    }
-    let nums: Vec<u32> = rest[open + 1..close]
-        .split(',')
-        .filter_map(|s| s.trim().parse::<f64>().ok())
-        .map(|v| v.round() as u32)
-        .collect();
-    match nums.as_slice() {
-        [w, h, ..] if *w >= 16 && *h >= 16 && *w <= 4096 && *h <= 4096 => Some((*w, *h)),
+fn parse_spec(spec: &str) -> Option<Json> {
+    JsonParser { chars: spec.chars().collect(), pos: 0 }.value()
+}
+
+fn json_get<'a>(v: &'a Json, key: &str) -> Option<&'a Json> {
+    match v {
+        Json::Obj(pairs) => pairs.iter().rev()
+            .find(|(k, _)| k == key).map(|(_, val)| val),
         _ => None,
     }
 }
 
-/// Akhir timeline menurut spec (detik): subtitle terakhir, penutup
-/// (+1 dtk tampil), hook, sfx terakhir (+1), adegan terakhir.
+fn json_num(v: &Json, key: &str) -> Option<f64> {
+    match json_get(v, key) {
+        Some(Json::Num(n)) if n.is_finite() => Some(*n),
+        _ => None,
+    }
+}
+
+/// Ukuran [lebar, tinggi] dari `"ukuran": [w, h]` tingkat atas.
+pub fn ukuran(spec: &str) -> Option<(u32, u32)> {
+    let root = parse_spec(spec)?;
+    match json_get(&root, "ukuran") {
+        Some(Json::Arr(items)) if items.len() >= 2 => {
+            let num = |v: &Json| match v {
+                Json::Num(n) => Some(n.round() as u32),
+                _ => None,
+            };
+            let (w, h) = (num(&items[0])?, num(&items[1])?);
+            if (16..=4096).contains(&w) && (16..=4096).contains(&h) {
+                Some((w, h))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Akhir timeline menurut spec (detik), hanya dari path dikenal:
+/// durasi eksplisit, subtitle terakhir, penutup (+0,4 dtk tampil),
+/// hook, sfx terakhir (+1), adegan terakhir.
 pub fn spec_end(spec: &str) -> f64 {
+    let Some(root) = parse_spec(spec) else { return 0.0 };
     let mut end = 0.0f64;
-    for v in numbers_after(spec, "akhir") {
-        end = end.max(v);
+    if let Some(d) = json_num(&root, "durasi") {
+        end = end.max(d);
     }
-    // "mulai" mencakup adegan + penutup; penutup perlu waktu tampil.
-    for v in numbers_after(spec, "mulai") {
-        end = end.max(v);
+    if let Some(Json::Arr(items)) = json_get(&root, "subtitle") {
+        for item in items {
+            if let Some(v) = json_num(item, "akhir") {
+                end = end.max(v);
+            }
+            if let Some(v) = json_num(item, "mulai") {
+                end = end.max(v);
+            }
+        }
     }
-    if let Some(pos) = spec.find("\"penutup\"") {
-        if let Some(v) = numbers_after(&spec[pos..], "mulai").first() {
+    if let Some(penutup) = json_get(&root, "penutup") {
+        if let Some(v) = json_num(penutup, "mulai") {
             end = end.max(v + 0.4);
         }
     }
-    for v in numbers_after(spec, "sampai") {
-        end = end.max(v);
+    if let Some(hook) = json_get(&root, "hook") {
+        if let Some(v) = json_num(hook, "sampai") {
+            end = end.max(v);
+        }
     }
-    for v in numbers_after(spec, "t") {
-        end = end.max(v + 1.0);
+    if let Some(Json::Arr(items)) = json_get(&root, "sfx") {
+        for item in items {
+            if let Some(v) = json_num(item, "t") {
+                end = end.max(v + 1.0);
+            }
+        }
+    }
+    if let Some(Json::Arr(items)) = json_get(&root, "adegan") {
+        for item in items {
+            if let Some(v) = json_num(item, "mulai") {
+                end = end.max(v);
+            }
+            if let Some(v) = json_num(item, "akhir") {
+                end = end.max(v);
+            }
+            if let Some(v) = json_num(item, "sampai") {
+                end = end.max(v);
+            }
+        }
     }
     end
 }
@@ -107,8 +260,8 @@ pub fn spec_end(spec: &str) -> f64 {
 pub fn config_json(spec: &str, vo_duration: f64) -> Result<String, String> {
     let (w, h) = ukuran(spec)
         .ok_or("video.json: \"ukuran\": [lebar, tinggi] tidak valid (16..4096)")?;
-    let fps = numbers_after(spec, "fps")
-        .first()
+    let fps = parse_spec(spec)
+        .and_then(|root| json_num(&root, "fps"))
         .map(|v| v.round() as u32)
         .filter(|f| (1..=120).contains(f))
         .unwrap_or(30);
@@ -136,16 +289,21 @@ pub const SHIM_JS: &str = concat!(r#"
 (function(){
 window.__c2vReady=false;window.__mixWavB64=null;
 var spec=window.__mesinSpec||{};
+// Tanpa assets/three.min.js, vendor app memasang window.__THREE;
+// mesin.js memakai global THREE.
+if(window.__THREE&&!window.THREE)window.THREE=window.__THREE;
+if(window.THREE&&!window.__THREE)window.__THREE=window.THREE;
 var fps=spec.fps||30;
 var W=(spec.ukuran||[720,1280])[0],H=(spec.ukuran||[720,1280])[1];
-function specEnd(){var e=0;(spec.subtitle||[]).forEach(function(s){e=Math.max(e,s.akhir||0)});
+function specEnd(){var e=spec.durasi||0;(spec.subtitle||[]).forEach(function(s){e=Math.max(e,s.akhir||0,s.mulai||0)});
  if(spec.penutup)e=Math.max(e,(spec.penutup.mulai||0)+.4);
  if(spec.hook)e=Math.max(e,spec.hook.sampai||0);
  (spec.sfx||[]).forEach(function(s){e=Math.max(e,(s.t||0)+1)});
- (spec.adegan||[]).forEach(function(a){e=Math.max(e,a.mulai||0)});return e}
-var durasi=specEnd()||10;
+ (spec.adegan||[]).forEach(function(a){e=Math.max(e,a.mulai||0,a.akhir||0,a.sampai||0)});return e}
+var durasi=specEnd();
 window.__getConfig=function(){
  if(window.__bundleError)return 'ERR:js:'+window.__bundleError;
+ if(!(durasi>0))return 'ERR:video.json: durasi tidak terbaca (subtitle/penutup kosong dan tidak ada vo.mp3)';
  return JSON.stringify({id:'Mesin',width:W,height:H,fps:fps,
   durationInFrames:Math.max(1,Math.ceil(durasi*fps))})};
 function errText(e){return String(e&&e.stack?String(e.stack).split('\n').slice(0,4).join(' | '):e)}
@@ -250,6 +408,7 @@ function energi(vo){
    var buf=await ctx.decodeAudioData(b64buf(window.__mesinVoB64));
    vo=buf.getChannelData(0);
    durasi=Math.max(durasi,buf.duration)}
+  if(!(durasi>0))throw new Error('video.json: durasi tidak terbaca (subtitle/penutup kosong dan tidak ada vo.mp3)');
   spec.durasi=durasi;spec.keras=energi(vo);
   if(typeof window.siapkan!=='function')
    throw new Error('scripts/mesin.js tidak mendefinisikan window.siapkan(spec)');
@@ -324,8 +483,36 @@ mod tests {
         for needle in [
             "__getConfig", "__capture", "__setFrame", "__c2vReady",
             "siapkan", "gambar", "__mixWavB64", "spec.durasi", "spec.keras",
+            "window.THREE=window.__THREE", "durasi tidak terbaca",
         ] {
             assert!(SHIM_JS.contains(needle), "shim tanpa {needle}");
         }
     }
+    #[test]
+    fn nested_keys_not_duration_false_positive() {
+        // Kunci t/akhir/mulai/sampai bersarang di objek lain bukan
+        // timeline: durasi hanya dari path yang dikenal.
+        let spec = r#"{"ukuran":[720,1280],"fps":24,
+            "kamera":{"t":999,"akhir":888},
+            "adegan":[{"mulai":0,"objek":[{"t":777,"akhir":666}]}],
+            "subtitle":[{"mulai":0,"akhir":5,"kata":[{"akhir":555}]}],
+            "sfx":[{"t":4,"jenis":"tok"}],
+            "penutup":{"mulai":4.6}}"#;
+        assert!((spec_end(spec) - 5.0).abs() < 1e-9, "{}", spec_end(spec));
+        let cfg = config_json(spec, 0.0).unwrap();
+        assert!(cfg.contains("\"fps\":24"), "{cfg}");
+        assert!(cfg.contains("\"durationInFrames\":120"), "{cfg}");
+        // fps bersarang tidak mengalahkan fps tingkat atas / default.
+        let spec2 = r#"{"ukuran":[720,1280],"kamera":{"fps":120},
+            "subtitle":[{"mulai":0,"akhir":2}]}"#;
+        let cfg2 = config_json(spec2, 0.0).unwrap();
+        assert!(cfg2.contains("\"fps\":30"), "{cfg2}");
+        // durasi eksplisit tingkat atas dihormati.
+        let spec3 = r#"{"ukuran":[720,1280],"durasi":7.5}"#;
+        assert!((spec_end(spec3) - 7.5).abs() < 1e-9);
+        // Tanpa timeline & tanpa VO: error jelas, bukan default 10 dtk.
+        assert!(config_json(r#"{"ukuran":[720,1280]}"#, 0.0).is_err());
+        assert!(!SHIM_JS.contains("specEnd()||10"), "default 10dtk diam-diam");
+    }
+
 }
