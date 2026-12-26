@@ -15,6 +15,13 @@ enum class RenderMode {
 
     /** Standar: encoder software bila ada + layer WebView software. */
     STANDARD,
+
+    /**
+     * Hybrid (UNSTABLE): encoder hardware + decode/scale frame
+     * paralel di CPU sambil capture frame berikutnya, encode
+     * tetap urut. Bisa panas/stutter/gagal di render panjang.
+     */
+    HYBRID,
 }
 
 /** Preferensi render tersimpan (SharedPreferences). */

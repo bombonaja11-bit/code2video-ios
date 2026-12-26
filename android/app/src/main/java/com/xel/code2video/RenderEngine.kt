@@ -4,7 +4,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
@@ -238,7 +241,7 @@ object RenderEngine {
         )
         reportProgress(onProgress, 0f, initialStatus)
         val engine = withContext(Dispatchers.Main) {
-            WebEngine(context, hardwareLayer = mode == RenderMode.GPU)
+            WebEngine(context, hardwareLayer = mode != RenderMode.STANDARD)
                 .apply { resize(width, height) }
         }
         var encoder: H264Encoder? = null
@@ -264,11 +267,13 @@ object RenderEngine {
                     fps = fps,
                     bitrate = RustBridge.bitrate(width, height, fps),
                     outFile = outFile,
-                    preferHardware = mode == RenderMode.GPU,
+                    preferHardware = mode != RenderMode.STANDARD,
                 ).also { it.start() }
             }
             encoder = activeEncoder
 
+            val decodeScope = CoroutineScope(Dispatchers.Default)
+            var pendingDecode: Pair<Int, Deferred<Bitmap>>? = null
             var lastProgressMs = 0L
             for (frame in 0 until totalFrames) {
                 if (isCancelled() || !currentCoroutineContext().isActive) {
@@ -282,18 +287,47 @@ object RenderEngine {
                 if (dataUrl.startsWith("ERR:")) {
                     throw IllegalStateException(mapCaptureError(dataUrl, frame))
                 }
-                withContext(Dispatchers.Default) {
-                    val bitmap = decodeDataUrl(dataUrl, frame)
-                    val scaled = if (bitmap.width == width && bitmap.height == height) {
-                        bitmap
-                    } else {
-                        Bitmap.createScaledBitmap(bitmap, width, height, true)
+                if (mode == RenderMode.HYBRID) {
+                    // UNSTABLE: decode/scale frame ini paralel di CPU
+                    // sambil capture berikutnya; encode frame sebelumnya
+                    // sekarang, urutan dijaga (maks 2 frame di pipeline).
+                    val captured = dataUrl
+                    val frameIndex = frame
+                    val decoding = decodeScope.async {
+                        val bitmap = decodeDataUrl(captured, frameIndex)
+                        if (bitmap.width == width && bitmap.height == height) {
+                            bitmap
+                        } else {
+                            val scaled = Bitmap.createScaledBitmap(bitmap, width, height, true)
+                            bitmap.recycle()
+                            scaled
+                        }
                     }
-                    try {
-                        activeEncoder.encodeFrame(scaled, frame)
-                    } finally {
-                        if (scaled !== bitmap) scaled.recycle()
-                        bitmap.recycle()
+                    pendingDecode?.let { (pendingFrame, pending) ->
+                        val bitmap = pending.await()
+                        try {
+                            withContext(Dispatchers.Default) {
+                                activeEncoder.encodeFrame(bitmap, pendingFrame)
+                            }
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    }
+                    pendingDecode = frameIndex to decoding
+                } else {
+                    withContext(Dispatchers.Default) {
+                        val bitmap = decodeDataUrl(dataUrl, frame)
+                        val scaled = if (bitmap.width == width && bitmap.height == height) {
+                            bitmap
+                        } else {
+                            Bitmap.createScaledBitmap(bitmap, width, height, true)
+                        }
+                        try {
+                            activeEncoder.encodeFrame(scaled, frame)
+                        } finally {
+                            if (scaled !== bitmap) scaled.recycle()
+                            bitmap.recycle()
+                        }
                     }
                 }
                 val now = System.currentTimeMillis()
@@ -304,6 +338,16 @@ object RenderEngine {
                         (frame + 1).toFloat() / totalFrames.toFloat() * progressScale,
                         "Render frame ${frame + 1}/$totalFrames…",
                     )
+                }
+            }
+            pendingDecode?.let { (pendingFrame, pending) ->
+                val bitmap = pending.await()
+                try {
+                    withContext(Dispatchers.Default) {
+                        activeEncoder.encodeFrame(bitmap, pendingFrame)
+                    }
+                } finally {
+                    bitmap.recycle()
                 }
             }
             reportProgress(onProgress, progressScale, "Menyelesaikan file…")

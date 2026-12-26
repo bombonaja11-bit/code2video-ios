@@ -54,6 +54,7 @@ private fun App() {
     fun t(id: String, e: String) = if (en) e else id
     var mode by remember { mutableStateOf(0) } // 0 zip, 1 code
     var renderMode by remember { mutableStateOf(RenderPrefs.loadMode(ctx)) }
+    var showSettings by remember { mutableStateOf(false) }
     var gpu by remember { mutableStateOf<GpuInfo?>(null) }
     LaunchedEffect(Unit) { gpu = withContext(Dispatchers.Default) { GpuDetector.detect() } }
     var project by remember { mutableStateOf<ImportedProject?>(null) }
@@ -79,7 +80,7 @@ private fun App() {
                 val data = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)!!.readBytes() }
                 val p = withContext(Dispatchers.Default) { ProjectImporter.importZip(ctx, name, data) }
                 project = p; result = null; frame = 0f
-                val e = engine ?: WebEngine(ctx, hardwareLayer = renderMode == RenderMode.GPU).also { engine = it }
+                val e = engine ?: WebEngine(ctx, hardwareLayer = renderMode != RenderMode.STANDARD).also { engine = it }
                 config = RenderEngine.loadProject(ctx, e, p)
                 status = "${p.name} · ${config!!.width}×${config!!.height} · ${config!!.fps} fps · ${config!!.durationInFrames} frame"
             } catch (ex: Exception) { status = ex.message ?: "Error" }
@@ -112,16 +113,12 @@ private fun App() {
                     Text(t("render proyek jadi video · by @xexvyl", "render projects into video · by @xexvyl"), color = Muted, fontSize = 13.sp)
                 }
                 Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
-                    Text("0.1.3 beta", color = Amber, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+                    Text("0.1.4 beta", color = Amber, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
                         modifier = Modifier.clip(RoundedCornerShape(50)).background(Amber.copy(alpha = .18f)).padding(horizontal = 10.dp, vertical = 4.dp))
                     Spacer(Modifier.height(6.dp))
-                    Row(Modifier.clip(RoundedCornerShape(50)).background(Panel)) {
-                        listOf("ID" to false, "EN" to true).forEach { (label, v) ->
-                            Text(label, color = if (en == v) Color.Black else Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                                modifier = Modifier.clip(RoundedCornerShape(50)).background(if (en == v) Amber else Color.Transparent)
-                                    .clickable { en = v }.padding(horizontal = 12.dp, vertical = 6.dp))
-                        }
-                    }
+                    Text("⚙", color = Muted, fontSize = 20.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(50)).background(Panel)
+                            .clickable { showSettings = true }.padding(horizontal = 14.dp, vertical = 4.dp))
                 }
             }
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Panel).padding(4.dp)) {
@@ -159,34 +156,6 @@ private fun App() {
                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Amber, unfocusedBorderColor = Muted))
                 Text("1080×1920 · 30 fps · 5 ${t("dtk", "s")}", color = Muted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
             }
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(t("Mesin render", "Render engine"), color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Text(gpu?.family ?: "GPU", color = Amber, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                }
-                Text(gpu?.label ?: t("Mendeteksi GPU…", "Detecting GPU…"), color = Muted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Bg).padding(4.dp)) {
-                    listOf(RenderMode.GPU to t("GPU", "GPU"), RenderMode.STANDARD to t("Standar", "Standard")).forEach { (value, label) ->
-                        Text(label, color = if (renderMode == value) Color.Black else Muted, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(50)).background(if (renderMode == value) Amber else Color.Transparent)
-                                .clickable {
-                                    renderMode = value
-                                    RenderPrefs.saveMode(ctx, value)
-                                    engine?.setHardwareLayer(value == RenderMode.GPU)
-                                }.padding(vertical = 8.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                    }
-                }
-                Text(
-                    if (renderMode == RenderMode.GPU) {
-                        t("Encoder hardware + WebView GPU. Lebih cepat, disarankan.",
-                            "Hardware encoder + GPU WebView. Faster, recommended.")
-                    } else {
-                        t("Encoder software + WebView CPU. Lebih lambat, untuk perangkat bermasalah.",
-                            "Software encoder + CPU WebView. Slower, for problem devices.")
-                    },
-                    color = Muted, fontSize = 12.sp,
-                )
-            }
             if (status.isNotEmpty()) Text(status, color = Muted, fontSize = 13.sp)
             if (progress >= 0f) {
                 LinearProgressIndicator(progress = { progress }, color = Amber, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)))
@@ -206,8 +175,70 @@ private fun App() {
                     }, t("Bagikan video", "Share video")))
                 }, modifier = Modifier.fillMaxWidth()) { Text(t("Bagikan / simpan MP4", "Share / save MP4")) }
             }
-            Text("Code2Video 0.1.3 beta · by @xexvyl", color = Muted, fontSize = 12.sp, modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Text("Code2Video 0.1.4 beta · by @xexvyl", color = Muted, fontSize = 12.sp, modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             Spacer(Modifier.height(24.dp))
+        }
+        if (showSettings) {
+            AlertDialog(
+                onDismissRequest = { showSettings = false },
+                containerColor = Color(0xFF1C1C1F),
+                title = { Text(t("Pengaturan", "Settings"), color = Ink, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(t("Bahasa", "Language"), color = Muted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                            Row(Modifier.clip(RoundedCornerShape(50)).background(Panel)) {
+                                listOf("ID" to false, "EN" to true).forEach { (label, v) ->
+                                    Text(label, color = if (en == v) Color.Black else Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.clip(RoundedCornerShape(50)).background(if (en == v) Amber else Color.Transparent)
+                                            .clickable { en = v }.padding(horizontal = 12.dp, vertical = 6.dp))
+                                }
+                            }
+                        }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(t("Mesin render", "Render engine"), color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text(gpu?.family ?: "GPU", color = Amber, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                }
+                Text(gpu?.label ?: t("Mendeteksi GPU…", "Detecting GPU…"), color = Muted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Bg).padding(4.dp)) {
+                    listOf(RenderMode.GPU to t("GPU", "GPU"), RenderMode.STANDARD to t("Standar", "Standard"), RenderMode.HYBRID to t("Hybrid ⚠", "Hybrid ⚠")).forEach { (value, label) ->
+                        Text(label, color = if (renderMode == value) Color.Black else Muted, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(50)).background(if (renderMode == value) Amber else Color.Transparent)
+                                .clickable {
+                                    renderMode = value
+                                    RenderPrefs.saveMode(ctx, value)
+                                    engine?.setHardwareLayer(value != RenderMode.STANDARD)
+                                }.padding(vertical = 8.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                }
+                if (renderMode == RenderMode.HYBRID) {
+                    Text(
+                        t("⚠ Tidak stabil (unstable): encoder hardware + decode CPU paralel. Bisa lebih panas, stutter, atau gagal di render panjang. Pakai GPU untuk hasil aman.",
+                            "⚠ Unstable: hardware encoder + parallel CPU decode. May run hotter, stutter, or fail on long renders. Use GPU for safe results."),
+                        color = Color(0xFFFF9F43), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                    )
+                } else {
+                    Text(
+                        if (renderMode == RenderMode.GPU) {
+                            t("Encoder hardware + WebView GPU. Lebih cepat, disarankan.",
+                                "Hardware encoder + GPU WebView. Faster, recommended.")
+                        } else {
+                            t("Encoder software + WebView CPU. Lebih lambat, untuk perangkat bermasalah.",
+                                "Software encoder + CPU WebView. Slower, for problem devices.")
+                        },
+                        color = Muted, fontSize = 12.sp,
+                    )
+                }
+            }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showSettings = false }) {
+                        Text(t("Selesai", "Done"), color = Amber, fontWeight = FontWeight.Bold)
+                    }
+                },
+            )
         }
     }
 }
