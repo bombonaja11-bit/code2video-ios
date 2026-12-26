@@ -59,10 +59,13 @@ object RenderEngine {
         }
         return withContext(Dispatchers.Main) {
             engine.load(html)
+            waitReady(engine)
             val result = engine.eval(RustBridge.projectConfigJs())
                 ?: throw IllegalStateException("config komposisi tidak terbaca")
             // parseConfig melempar IllegalStateException untuk "ERR:...".
-            ProjectImporter.parseConfig(result)
+            val config = ProjectImporter.parseConfig(result)
+            fetchMixIfNeeded(context, engine, project)
+            config
         }
     }
 
@@ -100,7 +103,6 @@ object RenderEngine {
         val html = withContext(Dispatchers.Default) {
             ShellHtml.shell(context, project.bundleJS, project.assets)
         }
-        val audioFile = project.audioFile
         val silentFile = renderFrames(
             context = context,
             html = html,
@@ -112,11 +114,13 @@ object RenderEngine {
             captureJsForFrame = { frame -> RustBridge.projectCaptureJs(frame) },
             mapCaptureError = { text, _ -> ProjectImporter.stripErrPrefix(text) },
             mode = mode,
-            progressScale = if (audioFile == null) 1f else 0.95f,
+            onEngineReady = { engine -> fetchMixIfNeeded(context, engine, project) },
+            progressScale = if (audioFile == null && !project.isMesin) 1f else 0.95f,
             initialStatus = "Menyiapkan proyek…",
             onProgress = onProgress,
             isCancelled = isCancelled,
         )
+        val audioFile = project.audioFile
         if (audioFile == null) {
             reportProgress(onProgress, 1f, "Selesai")
             return RenderResult(silentFile, null)
@@ -227,6 +231,7 @@ object RenderEngine {
         captureJsForFrame: (Int) -> String,
         mapCaptureError: (String, Int) -> String,
         mode: RenderMode,
+        onEngineReady: (suspend (WebEngine) -> Unit)? = null,
         progressScale: Float,
         initialStatus: String,
         onProgress: (Float, String) -> Unit,
@@ -248,6 +253,7 @@ object RenderEngine {
         try {
             withContext(Dispatchers.Main) {
                 engine.load(html)
+                waitReady(engine)
                 if (prepareJs != null) {
                     // Inisialisasi __comp/__config di bundle; error
                     // bundle (termasuk vendor three hilang) muncul di sini.
@@ -259,6 +265,7 @@ object RenderEngine {
                         )
                     }
                 }
+                onEngineReady?.invoke(engine)
             }
             val activeEncoder = withContext(Dispatchers.Default) {
                 H264Encoder(
@@ -367,6 +374,71 @@ object RenderEngine {
                 engine.destroy()
             }
         }
+    }
+
+    /**
+     * Format mesin init async (font + decode VO + siapkan + sintesis
+     * mix): tunggu `__c2vReady` maks 60 detik. Bundle Remotion tidak
+     * punya flag itu = langsung siap. Harus di main thread.
+     */
+    private suspend fun waitReady(engine: WebEngine) {
+        val deadline = System.currentTimeMillis() + 60_000
+        while (true) {
+            val result = try {
+                engine.eval(
+                    "(window.__bundleError?('ERR:'+window.__bundleError)" +
+                        ":(window.__c2vReady===false?'WAIT':'OK'))"
+                )
+            } catch (e: Exception) {
+                return
+            }
+            when {
+                result == null || result == "OK" -> return
+                result.startsWith("ERR:") ->
+                    throw IllegalStateException(ProjectImporter.stripErrPrefix(result))
+            }
+            if (System.currentTimeMillis() > deadline) {
+                throw IllegalStateException(
+                    "mesin tidak siap dalam 60 detik (siapkan/decode VO macet?)"
+                )
+            }
+            kotlinx.coroutines.delay(100)
+        }
+    }
+
+    /**
+     * Ambil WAV mix (VO + musik + SFX hasil sintesis shim) per potong
+     * base64, jadikan audio proyek menggantikan VO polos. Gagal ambil
+     * = tetap VO polos. Harus di main thread (eval WebView).
+     */
+    private suspend fun fetchMixIfNeeded(
+        context: Context,
+        engine: WebEngine,
+        project: ImportedProject,
+    ) {
+        if (!project.isMesin || project.mixFetched) return
+        project.mixFetched = true
+        val total = engine.eval("window.__mixWavB64?window.__mixWavB64.length:0")
+            ?.toIntOrNull() ?: return
+        if (total <= 0) return
+        val sb = StringBuilder(total)
+        var offset = 0
+        while (offset < total) {
+            val chunk = engine.eval("window.__mixWavB64.substr($offset,262144)")
+            if (chunk.isNullOrEmpty()) return
+            sb.append(chunk)
+            offset += chunk.length
+        }
+        val wav = try {
+            Base64.decode(sb.toString(), Base64.DEFAULT)
+        } catch (e: Exception) {
+            return
+        }
+        if (wav.size <= 44) return
+        val tmp = File(context.cacheDir, "c2v-mix-${System.currentTimeMillis()}.wav")
+        withContext(Dispatchers.Default) { tmp.writeBytes(wav) }
+        project.audioFile = tmp
+        project.audioName = "mix (VO+musik+SFX)"
     }
 
     private fun decodeDataUrl(dataUrl: String, frame: Int): Bitmap {

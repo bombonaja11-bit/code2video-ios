@@ -14,11 +14,16 @@ import java.util.zip.Inflater
 data class ImportedProject(
     val name: String,
     val bundleJS: String,
-    /** File audio `public/` hasil ekstrak di cache, atau null. */
-    val audioFile: File?,
-    val audioName: String?,
+    /** File audio hasil ekstrak di cache, atau null. Var: format mesin
+     * menggantinya dengan WAV mix hasil sintesis halaman. */
+    var audioFile: File?,
+    var audioName: String?,
     /** Gambar `public/` sebagai data URI, kunci nama file + path relatif. */
     val assets: Map<String, String>,
+    /** Format mesin (video.json + scripts/mesin.js), bukan Remotion. */
+    val isMesin: Boolean = false,
+    /** Mix musik+SFX hasil sintesis halaman sudah diambil. */
+    var mixFetched: Boolean = false,
 )
 
 /** Config komposisi dari `window.__getConfig()` (JSON). */
@@ -94,9 +99,11 @@ object ProjectImporter {
             }
             .sortedBy { it.name.length }
         val indexEntry = candidates.firstOrNull()
-            ?: throw IllegalStateException(
-                "src/index.ts(x) tidak ditemukan di ZIP. Ini bukan proyek Remotion?"
-            )
+            ?: return importMesin(context, displayName, entries, data)
+                ?: throw IllegalStateException(
+                    "src/index.ts(x) tidak ditemukan di ZIP, dan bukan format " +
+                        "mesin (video.json + scripts/mesin.js). Ini bukan proyek Remotion?"
+                )
         val matched = indexNames.first { indexEntry.name.endsWith(it) }
         val prefix = indexEntry.name.dropLast(matched.length)
         val projectName = prefix.trimEnd('/').substringAfterLast('/')
@@ -176,6 +183,81 @@ object ProjectImporter {
             audioFile = audioFile,
             audioName = audioName,
             assets = assets,
+        )
+    }
+
+    /**
+     * Format mesin: video.json + scripts/mesin.js (+ assets/three.min.js,
+     * assets/font.ttf, vo.mp3). Bundle = global spec/VO/font + three +
+     * mesin.js + shim Rust. Null bila format ini tidak ada di ZIP.
+     */
+    private fun importMesin(
+        context: Context,
+        displayName: String,
+        entries: List<ZipEntry>,
+        data: ByteArray,
+    ): ImportedProject? {
+        val names = entries.map { it.name }.filter { !it.contains("__MACOSX") }
+        val prefix = names.mapNotNull { name ->
+            if (!name.endsWith("video.json")) return@mapNotNull null
+            val p = name.dropLast("video.json".length)
+            if ((p.isEmpty() || p.endsWith("/")) &&
+                names.contains(p + "scripts/mesin.js")
+            ) p else null
+        }.minByOrNull { it.length } ?: return null
+        fun entry(rel: String): ZipEntry? =
+            entries.firstOrNull { it.name == prefix + rel }
+        val specEntry = entry("video.json") ?: return null
+        val mesinEntry = entry("scripts/mesin.js") ?: return null
+        val spec = String(extract(specEntry, data), Charsets.UTF_8)
+        val cfgCheck = RustBridge.mesinConfig(spec, 0.0)
+        if (cfgCheck.startsWith("ERR:")) {
+            val msg = cfgCheck.substring(4)
+            if (msg.contains("ukuran")) throw IllegalStateException(msg)
+        }
+        val mesinJS = String(extract(mesinEntry, data), Charsets.UTF_8)
+        var threeJS = ""
+        var vendorMarker = ""
+        val threeEntry = entry("assets/three.min.js")
+        if (threeEntry != null) {
+            threeJS = String(extract(threeEntry, data), Charsets.UTF_8) + "\n"
+        } else {
+            vendorMarker = "/*c2v-three*/"
+        }
+        var fontB64 = "null"
+        entry("assets/font.ttf")?.let {
+            fontB64 = "\"" + Base64.encodeToString(extract(it, data), Base64.NO_WRAP) + "\""
+        }
+        val voEntry = entry("vo.mp3") ?: entry("audio.mp3") ?: entries.firstOrNull {
+            it.name.startsWith(prefix) &&
+                !it.name.substring(prefix.length).contains("/") &&
+                it.name.lowercase().endsWith(".mp3")
+        }
+        var audioFile: File? = null
+        var audioName: String? = null
+        var voB64 = "null"
+        if (voEntry != null) {
+            val raw = extract(voEntry, data)
+            voB64 = "\"" + Base64.encodeToString(raw, Base64.NO_WRAP) + "\""
+            val tmp = File(context.cacheDir, "c2v-vo-${System.currentTimeMillis()}.mp3")
+            tmp.writeBytes(raw)
+            audioFile = tmp
+            audioName = voEntry.name.substringAfterLast('/')
+        }
+        val bundle = vendorMarker +
+            "window.__mesinSpec=" + spec.trim() +
+            ";window.__mesinVoB64=" + voB64 +
+            ";window.__mesinFontB64=" + fontB64 + ";\n" +
+            threeJS + mesinJS + "\n" + RustBridge.mesinShimJs()
+        val projectName = prefix.trimEnd('/').substringAfterLast('/')
+            .ifEmpty { displayName.substringBeforeLast('.').ifEmpty { displayName } }
+        return ImportedProject(
+            name = projectName,
+            bundleJS = bundle,
+            audioFile = audioFile,
+            audioName = audioName,
+            assets = emptyMap(),
+            isMesin = true,
         )
     }
 

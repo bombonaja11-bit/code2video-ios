@@ -40,6 +40,12 @@ object RustBridge {
     private external fun nativeProjectPreviewJs(frame: Int): ByteArray
 
     @JvmStatic
+    private external fun nativeMesinShimJs(): ByteArray
+
+    @JvmStatic
+    private external fun nativeMesinConfig(spec: ByteArray, voDuration: Double): ByteArray
+
+    @JvmStatic
     private external fun nativeCaptureJs(
         width: Int,
         height: Int,
@@ -91,6 +97,13 @@ object RustBridge {
 
     /** JS capture satu frame proyek. */
     fun projectCaptureJs(frame: Int): String = nativeProjectCaptureJs(frame).utf8()
+
+    /** Shim JS format mesin (video.json + scripts/mesin.js). */
+    fun mesinShimJs(): String = nativeMesinShimJs().utf8()
+
+    /** Config JSON format mesin, atau "ERR:<pesan>". */
+    fun mesinConfig(spec: String, voDuration: Double): String =
+        nativeMesinConfig(spec.toByteArray(Charsets.UTF_8), voDuration).utf8()
 
     /** JS preview satu frame proyek (tanpa capture). */
     fun projectPreviewJs(frame: Int): String = nativeProjectPreviewJs(frame).utf8()
