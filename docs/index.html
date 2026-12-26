@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Code2Video — Render kode jadi video, langsung di HP</title>
+<meta name="description" content="Unduh Code2Video untuk iPhone dan Android. Render proyek Remotion (ZIP) dan kode HTML/JavaScript jadi MP4 langsung di HP — tanpa laptop, tanpa server.">
+<link rel="icon" type="image/png" href="icon.png">
+<style>
+  :root{
+    --bg:#0a0a0e;
+    --panel:rgba(28,28,32,.72);
+    --glass:rgba(255,255,255,.055);
+    --glass-strong:rgba(255,255,255,.09);
+    --border:rgba(255,255,255,.14);
+    --border-soft:rgba(255,255,255,.08);
+    --text:#f5f2ea;
+    --muted:rgba(245,242,234,.62);
+    --faint:rgba(245,242,234,.42);
+    --amber:#e0a83e;
+    --amber-hi:#f4c76a;
+    --green:#3ddc84;
+    --teal:#37c8b4;
+    --radius:26px;
+    --shadow:0 24px 60px rgba(0,0,0,.5);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    background:var(--bg);color:var(--text);
+    -webkit-font-smoothing:antialiased;overflow-x:hidden;
+    line-height:1.55;
+  }
+  /* ambient orbs, ala app */
+  .orbs{position:fixed;inset:0;z-index:-1;overflow:hidden;background:
+    radial-gradient(1100px 700px at 85% -10%,rgba(224,168,62,.13),transparent 60%),
+    radial-gradient(900px 650px at -10% 30%,rgba(55,200,180,.09),transparent 60%),
+    radial-gradient(800px 600px at 60% 115%,rgba(120,90,220,.10),transparent 60%),
+    var(--bg)}
+  .orb{position:absolute;border-radius:50%;filter:blur(70px);opacity:.55}
+  .orb.a{width:420px;height:420px;background:rgba(224,168,62,.35);top:-140px;right:-80px}
+  .orb.b{width:340px;height:340px;background:rgba(55,200,180,.28);top:38%;left:-150px}
+  .orb.c{width:300px;height:300px;background:rgba(120,90,220,.30);bottom:-120px;right:12%}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 20px}
+
+  /* header pill melayang */
+  header{position:sticky;top:14px;z-index:20;margin-top:14px}
+  .nav{
+    display:flex;align-items:center;gap:14px;padding:10px 12px 10px 14px;border-radius:999px;
+    background:var(--panel);border:1px solid var(--border);
+    backdrop-filter:blur(20px) saturate(170%);-webkit-backdrop-filter:blur(20px) saturate(170%);
+    box-shadow:var(--shadow),inset 0 1px 0 rgba(255,255,255,.16);
+  }
+  .brand{display:flex;align-items:center;gap:10px;font-weight:800;letter-spacing:-.02em;font-size:17px;color:var(--text);text-decoration:none}
+  .brand img{width:32px;height:32px;border-radius:9px;box-shadow:0 4px 14px rgba(0,0,0,.45)}
+  .nav .sp{flex:1}
+  .nav a.link{color:var(--muted);text-decoration:none;font-size:14px;font-weight:600;padding:8px 10px;border-radius:999px}
+  .nav a.link:hover{color:var(--text);background:var(--glass-strong)}
+  .nav a.cta{
+    color:#1a1206;background:linear-gradient(180deg,var(--amber-hi),var(--amber));
+    text-decoration:none;font-size:14px;font-weight:800;padding:9px 16px;border-radius:999px;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 8px 22px rgba(224,168,62,.30);
+  }
+  @media(max-width:640px){.nav a.link.hideS{display:none}}
+
+  /* hero */
+  .hero{display:grid;grid-template-columns:1.15fr .85fr;gap:44px;align-items:center;padding:64px 0 30px}
+  .hero>*{min-width:0}
+  @media(max-width:860px){.hero{grid-template-columns:1fr;padding-top:44px;gap:34px}}
+  .badge{
+    display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:700;color:var(--amber-hi);
+    background:rgba(224,168,62,.12);border:1px solid rgba(224,168,62,.35);
+    padding:6px 13px;border-radius:999px;margin-bottom:20px;
+  }
+  .badge .dot{width:7px;height:7px;border-radius:50%;background:var(--amber);box-shadow:0 0 10px var(--amber)}
+  h1{font-size:clamp(40px,6.4vw,66px);line-height:1.04;letter-spacing:-.035em;font-weight:850}
+  h1 .amber{color:var(--amber-hi)}
+  .tagline{margin-top:18px;font-size:clamp(16px,2.2vw,19px);color:var(--muted);max-width:34em}
+  .tagline b{color:var(--text)}
+  .hero-meta{margin-top:22px;display:flex;flex-wrap:wrap;gap:8px}
+  .chip{
+    font-size:13px;font-weight:650;color:var(--muted);padding:7px 12px;border-radius:999px;
+    background:var(--glass);border:1px solid var(--border-soft);
+    backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  }
+  .chip b{color:var(--text)}
+
+  /* panggung ikon: panel kaca + corner marks + ruler timeline */
+  .stage{
+    position:relative;border-radius:34px;padding:38px 30px 26px;text-align:center;
+    background:linear-gradient(165deg,rgba(255,255,255,.10),rgba(255,255,255,.03) 55%);
+    border:1px solid var(--border);
+    backdrop-filter:blur(22px) saturate(170%);-webkit-backdrop-filter:blur(22px) saturate(170%);
+    box-shadow:var(--shadow),inset 0 1px 0 rgba(255,255,255,.20);
+  }
+  .stage::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+    background:radial-gradient(420px 240px at 50% 0%,rgba(255,255,255,.14),transparent 65%)}
+  .corner{position:absolute;width:22px;height:22px;border:2px solid rgba(245,242,234,.55);pointer-events:none}
+  .corner.tl{top:14px;left:14px;border-right:0;border-bottom:0;border-radius:8px 0 0 0}
+  .corner.tr{top:14px;right:14px;border-left:0;border-bottom:0;border-radius:0 8px 0 0}
+  .corner.bl{bottom:14px;left:14px;border-right:0;border-top:0;border-radius:0 0 0 8px}
+  .corner.br{bottom:14px;right:14px;border-left:0;border-top:0;border-radius:0 0 8px 0}
+  .stage img.icon{
+    width:min(196px,52vw);aspect-ratio:1;border-radius:26%;
+    box-shadow:0 30px 60px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.14),0 0 70px rgba(224,168,62,.22);
+  }
+  .stage .appname{margin-top:20px;font-size:21px;font-weight:800;letter-spacing:-.02em}
+  .stage .appsub{color:var(--muted);font-size:14px;margin-top:2px}
+  .ruler{margin:22px 6px 4px;height:26px;position:relative;
+    background:repeating-linear-gradient(90deg,rgba(245,242,234,.28) 0 1px,transparent 1px 14px) top/100% 9px no-repeat,
+               repeating-linear-gradient(90deg,rgba(245,242,234,.45) 0 1px,transparent 1px 70px) top/100% 15px no-repeat}
+  .ruler .playhead{position:absolute;top:-3px;bottom:0;left:38%;width:2px;background:var(--amber-hi);border-radius:2px;box-shadow:0 0 12px rgba(224,168,62,.8)}
+  .ruler .playhead::before{content:"";position:absolute;top:-1px;left:50%;transform:translateX(-50%);
+    border:6px solid transparent;border-top:8px solid var(--amber-hi)}
+  .tracks{margin:4px 6px 0;display:grid;gap:6px}
+  .track{height:12px;border-radius:6px;background:rgba(255,255,255,.07);position:relative;overflow:hidden}
+  .track i{position:absolute;top:0;bottom:0;border-radius:6px}
+  .track .t1{left:2%;width:52%;background:linear-gradient(90deg,#b97f22,var(--amber))}
+  .track .t2{left:18%;width:38%;background:linear-gradient(90deg,#1f8a7a,var(--teal))}
+  .track .t3{left:44%;width:46%;background:linear-gradient(90deg,#5b4a9e,#8a74d6)}
+
+  /* kartu download */
+  .glass{
+    background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);
+    backdrop-filter:blur(22px) saturate(170%);-webkit-backdrop-filter:blur(22px) saturate(170%);
+    box-shadow:var(--shadow),inset 0 1px 0 rgba(255,255,255,.16);
+  }
+  .download{margin-top:26px;padding:26px}
+  .download-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 16px;margin-bottom:18px}
+  .download-head h2{font-size:22px;letter-spacing:-.02em}
+  .download-head .ver{color:var(--amber-hi);font-weight:750;font-size:15px}
+  .download-head .when{color:var(--faint);font-size:13.5px;margin-left:auto}
+  .dl-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:640px){.dl-grid{grid-template-columns:1fr}}
+  .dl-btn{
+    display:flex;align-items:center;gap:15px;text-decoration:none;border-radius:20px;padding:18px 20px;
+    border:1px solid var(--border);transition:transform .15s ease,box-shadow .15s ease,background .15s ease;
+  }
+  .dl-btn:hover{transform:translateY(-2px)}
+  .dl-btn:active{transform:translateY(0)}
+  .dl-btn.ipa{
+    color:#1a1206;background:linear-gradient(180deg,var(--amber-hi),var(--amber));
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.6),0 16px 34px rgba(224,168,62,.28);
+  }
+  .dl-btn.apk{color:var(--text);background:var(--glass-strong);box-shadow:inset 0 1px 0 rgba(255,255,255,.18)}
+  .dl-btn.apk:hover{background:rgba(255,255,255,.13)}
+  .dl-btn svg{flex:none}
+  .dl-btn .big{display:block;font-size:18px;font-weight:850;letter-spacing:-.01em;line-height:1.2}
+  .dl-btn .small{display:block;font-size:13.5px;font-weight:600;opacity:.75;margin-top:2px}
+  .dl-btn .arrow{margin-left:auto;font-size:20px;font-weight:800;opacity:.8}
+  .dl-note{margin-top:15px;color:var(--faint);font-size:13.5px}
+  .dl-note a{color:var(--muted)}
+  .dl-note .err{color:#f0a35e}
+
+  /* statistik */
+  .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:14px}
+  @media(max-width:640px){.stats{grid-template-columns:1fr}}
+  .stat{padding:20px 22px;text-align:center}
+  .stat .num{font-size:clamp(28px,4.4vw,38px);font-weight:850;letter-spacing:-.03em;line-height:1.1;font-variant-numeric:tabular-nums}
+  .stat .num.amber{color:var(--amber-hi)}
+  .stat .lbl{margin-top:4px;color:var(--muted);font-size:13.5px;font-weight:650;text-transform:uppercase;letter-spacing:.08em}
+  .stat .sub{color:var(--faint);font-size:13px;margin-top:3px}
+
+  section{padding:54px 0 6px}
+  .sec-head{margin-bottom:22px}
+  .sec-head .kicker{color:var(--amber-hi);font-size:13px;font-weight:800;letter-spacing:.14em;text-transform:uppercase}
+  .sec-head h2{font-size:clamp(26px,4vw,34px);letter-spacing:-.03em;margin-top:6px}
+  .sec-head p{color:var(--muted);margin-top:8px;max-width:42em}
+
+  .features{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  @media(max-width:860px){.features{grid-template-columns:repeat(2,1fr)}}
+  @media(max-width:560px){.features{grid-template-columns:1fr}}
+  .feat{padding:22px;border-radius:22px;background:var(--glass);border:1px solid var(--border-soft);min-width:0;
+    backdrop-filter:blur(16px) saturate(160%);-webkit-backdrop-filter:blur(16px) saturate(160%);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.12)}
+  .feat .ico{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;margin-bottom:14px;
+    background:rgba(224,168,62,.14);border:1px solid rgba(224,168,62,.32);color:var(--amber-hi)}
+  .feat h3{font-size:16.5px;letter-spacing:-.01em;margin-bottom:6px}
+  .feat p{color:var(--muted);font-size:14.5px;overflow-wrap:anywhere}
+  .feat code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;
+    background:rgba(255,255,255,.09);padding:1px 6px;border-radius:6px;color:var(--text);overflow-wrap:anywhere}
+
+  .install{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:760px){.install{grid-template-columns:1fr}}
+  .inst{padding:24px}
+  .inst h3{font-size:19px;letter-spacing:-.02em;display:flex;align-items:center;gap:10px}
+  .inst h3 .tag{font-size:12px;font-weight:800;padding:3px 9px;border-radius:999px;letter-spacing:.04em}
+  .inst h3 .tag.ios{background:rgba(255,255,255,.12);color:var(--text)}
+  .inst h3 .tag.and{background:rgba(61,220,132,.16);color:var(--green)}
+  .inst ol{margin:16px 0 0 20px;color:var(--muted);display:grid;gap:10px;font-size:15px}
+  .inst ol b{color:var(--text)}
+  .inst a{color:var(--amber-hi)}
+  .inst .warn{margin-top:16px;font-size:13.5px;color:var(--faint);
+    border-top:1px solid var(--border-soft);padding-top:13px}
+
+  footer{margin-top:64px;padding:34px 0 46px;border-top:1px solid var(--border-soft);text-align:center}
+  footer .credit{font-size:16px;color:var(--muted)}
+  footer .credit b{color:var(--text)}
+  footer .credit .at{color:var(--amber-hi);font-weight:800}
+  footer .links{margin-top:16px;display:flex;flex-wrap:wrap;gap:10px;justify-content:center}
+  footer .links a{
+    color:var(--text);text-decoration:none;font-size:14px;font-weight:700;padding:10px 18px;border-radius:999px;
+    background:var(--glass);border:1px solid var(--border);
+    backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  }
+  footer .links a:hover{background:var(--glass-strong)}
+  footer .fine{margin-top:20px;color:var(--faint);font-size:13px}
+  @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<div class="orbs" aria-hidden="true"><div class="orb a"></div><div class="orb b"></div><div class="orb c"></div></div>
+
+<div class="wrap">
+  <header>
+    <nav class="nav">
+      <a class="brand" href="#"><img src="icon.png" alt="">Code2Video</a>
+      <div class="sp"></div>
+      <a class="link hideS" href="#fitur">Fitur</a>
+      <a class="link hideS" href="#install">Cara install</a>
+      <a class="link" href="https://github.com/xexel-dev/code2video" target="_blank" rel="noopener">GitHub</a>
+      <a class="cta" href="#unduh">Unduh</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="hero">
+      <div>
+        <span class="badge"><span class="dot"></span><span id="badgeVer">Rilis terbaru</span></span>
+        <h1>Video dari kode,<br>dirender <span class="amber">di HP.</span><br>Tanpa laptop.</h1>
+        <p class="tagline">Render proyek <b>Remotion (file ZIP)</b> dan kode <b>HTML/JavaScript</b> jadi MP4,
+          langsung di iPhone dan Android — tanpa server, tanpa komputer.
+          Pindahkan ZIP proyekmu atau tulis kode, preview per frame, lalu render.</p>
+        <div class="hero-meta">
+          <span class="chip"><b>iOS 17+</b> · IPA sideload</span>
+          <span class="chip"><b>Android 8+</b> · APK</span>
+          <span class="chip">Inti <b>Rust</b></span>
+          <span class="chip">Bahasa <b>ID / EN</b></span>
+          <span class="chip">Open-source <b>MIT</b></span>
+        </div>
+      </div>
+
+      <div class="stage" aria-hidden="true">
+        <span class="corner tl"></span><span class="corner tr"></span>
+        <span class="corner bl"></span><span class="corner br"></span>
+        <img class="icon" src="icon.png" alt="">
+        <div class="appname">Code2Video</div>
+        <div class="appsub">Track Code · render frame demi frame</div>
+        <div class="ruler"><span class="playhead"></span></div>
+        <div class="tracks">
+          <div class="track"><i class="t1"></i></div>
+          <div class="track"><i class="t2"></i></div>
+          <div class="track"><i class="t3"></i></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="glass download" id="unduh">
+      <div class="download-head">
+        <h2>Unduh Code2Video</h2>
+        <span class="ver" id="latestVer">memuat versi terbaru…</span>
+        <span class="when" id="latestWhen"></span>
+      </div>
+      <div class="dl-grid">
+        <a class="dl-btn ipa" id="btnIpa" href="https://github.com/xexel-dev/code2video/releases" target="_blank" rel="noopener">
+          <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m6.5 10.5 5.5 5.5 5.5-5.5"/><path d="M4 20h16"/></svg>
+          <span>
+            <span class="big">Download IPA</span>
+            <span class="small" id="ipaMeta">iPhone · iOS 17+ · memuat…</span>
+          </span>
+          <span class="arrow" aria-hidden="true">↓</span>
+        </a>
+        <a class="dl-btn apk" id="btnApk" href="https://github.com/xexel-dev/code2video/releases" target="_blank" rel="noopener">
+          <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m6.5 10.5 5.5 5.5 5.5-5.5"/><path d="M4 20h16"/></svg>
+          <span>
+            <span class="big">Download APK</span>
+            <span class="small" id="apkMeta">Android 8+ · memuat…</span>
+          </span>
+          <span class="arrow" aria-hidden="true">↓</span>
+        </a>
+      </div>
+      <p class="dl-note" id="dlNote">Tombol selalu menunjuk rilis terbaru di GitHub. Ukuran dan jumlah unduhan diambil langsung dari GitHub API setiap halaman ini dibuka.</p>
+    </div>
+
+    <div class="stats">
+      <div class="glass stat">
+        <div class="num amber" id="totalDownloads">…</div>
+        <div class="lbl">Total unduhan</div>
+        <div class="sub">semua versi, IPA + APK</div>
+      </div>
+      <div class="glass stat">
+        <div class="num" id="statVer">…</div>
+        <div class="lbl">Versi terbaru</div>
+        <div class="sub" id="statVerSub">dari GitHub Releases</div>
+      </div>
+      <div class="glass stat">
+        <div class="num">2</div>
+        <div class="lbl">Platform</div>
+        <div class="sub">iPhone &amp; Android</div>
+      </div>
+    </div>
+
+    <section id="fitur">
+      <div class="sec-head">
+        <div class="kicker">Fitur</div>
+        <h2>Studio render kecil di saku</h2>
+        <p>Bundler dan rencana render ditulis dalam Rust, berjalan sepenuhnya di perangkat. Tidak ada unggahan ke server — proyekmu tidak ke mana-mana.</p>
+      </div>
+      <div class="features">
+        <div class="feat">
+          <div class="ico"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/></svg></div>
+          <h3>Mode Proyek ZIP</h3>
+          <p>Render proyek Remotion dari file <code>.zip</code>: bundler sendiri (impor lokal rekursif, strip TypeScript, transform JSX, shim <code>remotion</code>/<code>react</code>), preview bisa di-scrub per frame, audio proyek di-mux ke MP4.</p>
+        </div>
+        <div class="feat">
+          <div class="ico"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m8 6-6 6 6 6"/><path d="m16 6 6 6-6 6"/></svg></div>
+          <h3>Mode Kode</h3>
+          <p>Tulis atau tempel HTML + JavaScript dengan kontrak sederhana (<code>&lt;canvas id="c"&gt;</code> + <code>renderFrame(t, frame, fps)</code>), tiga contoh bawaan, atur durasi, fps, dan resolusi.</p>
+        </div>
+        <div class="feat">
+          <div class="ico"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5"/><path d="M12 12v10"/></svg></div>
+          <h3>three.js / WebGL</h3>
+          <p>three 0.169.0 ter-vendor di dalam app, shim <code>@react-three/fiber</code> minimal, overlay DOM (judul/subtitle) di-composite ke frame.</p>
+        </div>
+        <div class="feat">
+          <div class="ico"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M7 4v16M17 4v16M2 9h5M2 15h5M17 9h5M17 15h5"/></svg></div>
+          <h3>Render deterministik</h3>
+          <p>Tiap frame dihitung ulang dari nomor frame, bukan dari jam dinding — hasil sama persis setiap render, tidak ada frame loncat.</p>
+        </div>
+        <div class="feat">
+          <div class="ico"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5z"/></svg></div>
+          <h3>Mesin render pilihan</h3>
+          <p>Di iOS pakai pipeline <b>Metal</b>, di Android deteksi GPU otomatis (Adreno, PowerVR, Mali, Xclipse, dll), plus mode Hybrid. Pilih sendiri di menu Pengaturan.</p>
+        </div>
+        <div class="feat">
+          <div class="ico"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 0 20 15.3 15.3 0 0 1 0-20z"/></svg></div>
+          <h3>Dua bahasa, Liquid Glass</h3>
+          <p>Seluruh antarmuka bisa diganti Bahasa Indonesia / English, panel kaca frosted, timeline ruler dengan playhead, dan readout timecode.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="install">
+      <div class="sec-head">
+        <div class="kicker">Cara install</div>
+        <h2>Sideload, dua menit</h2>
+        <p>Code2Video belum ada di App Store / Play Store, jadi install-nya lewat sideload. Gratis, tanpa akun developer berbayar.</p>
+      </div>
+      <div class="install">
+        <div class="glass inst">
+          <h3>iPhone <span class="tag ios">iOS 17+</span></h3>
+          <ol>
+            <li>Unduh file <b>.ipa</b> dari tombol di atas.</li>
+            <li>Install dengan <a href="https://altstore.io/" target="_blank" rel="noopener">AltStore</a> atau <a href="https://sidestore.io/" target="_blank" rel="noopener">SideStore</a> — akun Apple ID gratis cukup.</li>
+            <li>Buka Code2Video, pindahkan ZIP proyek ke <b>Files → On My iPhone → Code2Video</b>, app mendeteksinya otomatis. Ketuk nama zip, scrub preview, lalu <b>Render jadi video</b>.</li>
+          </ol>
+          <p class="warn">IPA-nya unsigned: dengan akun gratis app berlaku 7 hari per install dan slot app gratis terbatas — install ulang untuk memperpanjang.</p>
+        </div>
+        <div class="glass inst">
+          <h3>Android <span class="tag and">Android 8+</span></h3>
+          <ol>
+            <li>Unduh file <b>.apk</b> dari tombol di atas.</li>
+            <li>Buka file-nya dan izinkan install dari browser / app file kamu (sideload).</li>
+            <li>Buka Code2Video, ketuk <b>Pilih ZIP proyek Remotion</b>, scrub preview-nya, lalu <b>Render jadi video</b>. Mode Kode dengan contoh bawaan juga tersedia.</li>
+          </ol>
+          <p class="warn">APK-nya debug-signed, jadi Android mungkin memperingatkan developer tidak dikenal — itu normal untuk sideload.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <p class="credit">Dibuat oleh <span class="at">@xexvyl</span> · Code2Video <b id="footVer"></b></p>
+    <div class="links">
+      <a href="https://github.com/xexel-dev/code2video" target="_blank" rel="noopener">GitHub — xexel-dev/code2video</a>
+      <a href="https://whatsapp.com/channel/0029VbA4zrMDzgT30VB1mp1J" target="_blank" rel="noopener">Saluran WhatsApp</a>
+      <a href="https://github.com/xexel-dev/code2video/releases" target="_blank" rel="noopener">Semua rilis</a>
+    </div>
+    <p class="fine">Open-source lisensi MIT © 2026 xel · Jumlah unduhan dihitung dari download_count semua asset di GitHub Releases.</p>
+  </footer>
+</div>
+
+<script>
+(function(){
+  "use strict";
+  var REPO = "xexel-dev/code2video";
+  var API = "https://api.github.com/repos/" + REPO + "/releases";
+
+  function $(id){ return document.getElementById(id); }
+  function fmtNum(n){ return Number(n).toLocaleString("id-ID"); }
+  function fmtSize(bytes){
+    if (!bytes && bytes !== 0) return "";
+    var mb = bytes / (1024 * 1024);
+    if (mb >= 1) return mb.toLocaleString("id-ID",{minimumFractionDigits:2,maximumFractionDigits:2}) + " MB";
+    return Math.round(bytes / 1024).toLocaleString("id-ID") + " KB";
+  }
+  function cleanVer(tag){ return String(tag || "").replace(/^v/i, ""); }
+
+  function countUp(el, target){
+    var dur = 1100, start = null;
+    function step(ts){
+      if (!start) start = ts;
+      var p = Math.min(1, (ts - start) / dur);
+      var eased = 1 - Math.pow(1 - p, 3);
+      el.textContent = fmtNum(Math.round(target * eased));
+      if (p < 1) requestAnimationFrame(step);
+      else el.textContent = fmtNum(target);
+    }
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches){
+      el.textContent = fmtNum(target); return;
+    }
+    requestAnimationFrame(step);
+  }
+
+  function findAsset(releases, ext){
+    for (var i = 0; i < releases.length; i++){
+      var assets = releases[i].assets || [];
+      for (var j = 0; j < assets.length; j++){
+        if (assets[j].name && assets[j].name.toLowerCase().endsWith(ext)){
+          return { release: releases[i], asset: assets[j] };
+        }
+      }
+    }
+    return null;
+  }
+
+  function wireButton(btnId, metaId, found, platformLabel){
+    var btn = $(btnId), meta = $(metaId);
+    if (!found){
+      meta.textContent = platformLabel + " · belum tersedia, lihat halaman rilis";
+      return;
+    }
+    btn.href = found.asset.browser_download_url;
+    btn.removeAttribute("target");
+    meta.textContent = platformLabel + " · v" + cleanVer(found.release.tag_name)
+      + " · " + fmtSize(found.asset.size)
+      + " · " + fmtNum(found.asset.download_count || 0) + " unduhan";
+  }
+
+  function fetchAllReleases(){
+    var all = [], page = 1;
+    function next(){
+      return fetch(API + "?per_page=100&page=" + page, {
+        headers: { "Accept": "application/vnd.github+json" }
+      }).then(function(res){
+        if (!res.ok) throw new Error("GitHub API " + res.status);
+        return res.json();
+      }).then(function(batch){
+        all = all.concat(batch);
+        if (batch.length === 100 && page < 10){ page++; return next(); }
+        return all;
+      });
+    }
+    return next();
+  }
+
+  fetchAllReleases().then(function(releases){
+    releases = releases.filter(function(r){ return !r.draft; });
+
+    // Total unduhan: jumlah download_count semua asset, semua release.
+    var total = 0;
+    releases.forEach(function(r){
+      (r.assets || []).forEach(function(a){ total += a.download_count || 0; });
+    });
+    countUp($("totalDownloads"), total);
+
+    var latest = releases[0];
+    if (latest){
+      var ver = cleanVer(latest.tag_name);
+      $("latestVer").textContent = "versi " + ver;
+      $("badgeVer").textContent = "Rilis terbaru · versi " + ver;
+      $("statVer").textContent = ver;
+      $("footVer").textContent = "v" + ver;
+      if (latest.published_at){
+        var d = new Date(latest.published_at);
+        $("latestWhen").textContent = "dirilis " + d.toLocaleDateString("id-ID",
+          { day:"numeric", month:"long", year:"numeric" });
+        $("statVerSub").textContent = "dirilis " + d.toLocaleDateString("id-ID",
+          { day:"numeric", month:"short", year:"numeric" });
+      }
+    }
+
+    wireButton("btnIpa", "ipaMeta", findAsset(releases, ".ipa"), "iPhone · iOS 17+");
+    wireButton("btnApk", "apkMeta", findAsset(releases, ".apk"), "Android 8+");
+  }).catch(function(err){
+    $("totalDownloads").textContent = "—";
+    $("latestVer").textContent = "";
+    $("badgeVer").textContent = "Rilis terbaru di GitHub";
+    $("statVer").textContent = "—";
+    $("ipaMeta").textContent = "iPhone · iOS 17+ · buka halaman rilis";
+    $("apkMeta").textContent = "Android 8+ · buka halaman rilis";
+    $("dlNote").innerHTML = "<span class=\"err\">Data GitHub gagal dimuat (" + err.message
+      + ").</span> Tombol di atas mengarah ke <a href=\"https://github.com/" + REPO
+      + "/releases\" target=\"_blank\" rel=\"noopener\">halaman rilis</a> — unduh .ipa / .apk terbaru dari sana.";
+  });
+})();
+</script>
+</body>
+</html>
