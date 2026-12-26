@@ -146,6 +146,36 @@ pub extern "system" fn Java_com_xel_code2video_RustBridge_nativeProjectCaptureJs
     cstr_to_jbyte_array(&mut env, ptr, b"ERR:hasil capture kosong")
 }
 
+/// Shim JS format mesin (video.json + scripts/mesin.js).
+#[no_mangle]
+pub extern "system" fn Java_com_xel_code2video_RustBridge_nativeMesinShimJs<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jbyteArray {
+    let ptr = crate::c2v_mesin_shim_js();
+    cstr_to_jbyte_array(&mut env, ptr, b"ERR:shim mesin kosong")
+}
+
+/// Config JSON format mesin dari video.json + durasi VO, atau ERR.
+#[no_mangle]
+pub extern "system" fn Java_com_xel_code2video_RustBridge_nativeMesinConfig<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    spec: JByteArray<'local>,
+    vo_duration: jdouble,
+) -> jbyteArray {
+    let bytes = match read_input(&mut env, &spec, b"ERR:video.json tidak terbaca") {
+        Ok(bytes) => bytes,
+        Err(err_array) => return err_array,
+    };
+    let spec_c = match CString::new(bytes) {
+        Ok(text) => text,
+        Err(_) => return to_jbyte_array(&mut env, b"ERR:video.json mengandung NUL"),
+    };
+    let ptr = crate::c2v_mesin_config(spec_c.as_ptr(), vo_duration);
+    cstr_to_jbyte_array(&mut env, ptr, b"ERR:config mesin kosong")
+}
+
 /// JS preview satu frame proyek (tanpa capture).
 #[no_mangle]
 pub extern "system" fn Java_com_xel_code2video_RustBridge_nativeProjectPreviewJs<'local>(
